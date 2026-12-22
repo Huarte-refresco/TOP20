@@ -319,6 +319,7 @@
   .media-block h3{margin-bottom:8px;}
   .media-hint{font-size:12px; color:var(--ink-soft); margin:-4px 0 12px;}
   .photo-strip{display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;}
+  .photo-strip[tabindex]:focus{outline:2px solid var(--amber); outline-offset:3px; border-radius:8px;}
   .photo-thumb{
     position:relative; width:84px; height:84px; border-radius:7px; overflow:hidden;
     border:1px solid var(--line);
@@ -460,6 +461,10 @@
   <img id="lightboxImg" src="" alt="Foto ampliada">
 </div>
 
+<div class="modal-overlay no-print" id="namesOverlay">
+  <div class="modal-box" id="namesBox" style="max-width:560px;"></div>
+</div>
+
 <div class="modal-overlay no-print" id="weekEditorOverlay">
   <div class="modal-box" id="weekEditorBox"></div>
 </div>
@@ -467,33 +472,129 @@
 <script>
 /* ---------------- CONFIG ---------------- */
 const DEPARTMENTS = [
-  { id:'ehs', name:'EHS', person:'Claudia Naturana', fields:[
+  { id:'ehs', name:'EHS', fields:[
       {key:'accidentes', label:'Accidentes', type:'number'},
       {key:'incidentes', label:'Incidentes', type:'number'},
       {key:'recordables', label:'Recordables', type:'number'},
     ], notesLabel:'Comentarios' },
-  { id:'rrhh', name:'RRHH', person:'Mª Ángeles Marín', fields:[
+  { id:'rrhh', name:'RRHH', fields:[
       {key:'bajas', label:'Bajas', type:'number'},
       {key:'ett', label:'ETT', type:'number'},
     ], notesLabel:'Comentarios' },
-  { id:'control', name:'Control', person:'Raquel Lezaun', fields:[], notesLabel:'Comentarios' },
-  { id:'logistica', name:'Logística', person:'Javier Hualde', fields:[], notesLabel:'Plan de llenado / Comentarios' },
-  { id:'calidad', name:'Calidad', person:'Nuria Murugarren', fields:[
-      {key:'ftr', label:'FTR %', type:'text'},
-      {key:'reclamaciones', label:'Reclamaciones', type:'number'},
-    ], notesLabel:'Incidencias' },
-  { id:'produccion', name:'Producción', person:'J.G. / S.P. / J.F.', fields:[
+  { id:'controller', name:'Controller', fields:[], notesLabel:'Comentarios' },
+  { id:'logistica', name:'Logística', fields:[], notesLabel:'Comentarios generales',
+    noGenericPhotos: true,
+    photoSlots:[
+      {key:'planSemanal', label:'Planificación semanal'},
+      {key:'l8', label:'Prodplan L8', pairedTextKey:'comentariosL8', pairedTextLabel:'Comentarios L8'},
+      {key:'l9', label:'Prodplan L9', pairedTextKey:'comentariosL9', pairedTextLabel:'Comentarios L9'},
+    ]
+  },
+  { id:'calidad', name:'Calidad', fields:[], notesLabel:'Incidencias',
+    textSections:[
+      {key:'reclamaciones', label:'Reclamaciones'},
+    ],
+    photoSlots:[
+      {key:'ftr', label:'FTR', multi:true, max:8},
+    ],
+    slotsAtTop: true,
+    maxPhotos: 6,
+    photosLabel: 'Evidencias'
+  },
+  { id:'produccion', name:'Producción', fields:[
       {key:'oee_l29', label:'OEE Línea 29', type:'number'},
       {key:'oee_l28', label:'OEE Línea 28', type:'number'},
-    ], notesLabel:'Incidencias' },
-  { id:'mto', name:'Mantenimiento', person:'Francisco Fernández', fields:[], notesLabel:'Incidencias' },
-  { id:'pex', name:'PEX', person:'Jesús Falces', fields:[], notesLabel:'Incidencias' },
-  { id:'jefeplanta', name:'Jefe de Planta', person:'Alberto Ataun', fields:[], notesLabel:'Cierre / Acciones' },
+    ], notesLabel:'Incidencias',
+    photoSlots:[
+      {key:'l9', label:'L9', pairedTextKey:'comentariosL9', pairedTextLabel:'Comentarios L9'},
+      {key:'l8', label:'L8', pairedTextKey:'comentariosL8', pairedTextLabel:'Comentarios L8'},
+    ]
+  },
+  { id:'mto', name:'Mantenimiento', fields:[], notesLabel:'Incidencias' },
+  { id:'pex', name:'PEX', fields:[], notesLabel:'Incidencias' },
+  { id:'jefeplanta', name:'Jefe de Planta', fields:[], notesLabel:'Cierre / Acciones' },
 ];
 const OEE_LINES = [
   { key:'oee_l29', label:'OEE Línea 29' },
   { key:'oee_l28', label:'OEE Línea 28' },
 ];
+
+/* ---------------- NOMBRES EDITABLES (config global, no depende del día) ---------------- */
+let config = { deptNames:{}, people:{}, labels:{} };
+let configLoaded = false;
+function dn(dept){ return (config.deptNames && config.deptNames[dept.id]) || dept.name; }
+function deptNameById(id){ const d = DEPARTMENTS.find(x=>x.id===id); return d ? dn(d) : id; }
+function L(dept, key, def){ return (config.labels && config.labels[dept.id+'|'+key]) || def; }
+function photosTitle(dept, fallback){ return esc(L(dept,'photos',dept.photosLabel) || fallback); }
+function personLine(dept, style){
+  const n = config.people && config.people[dept.id];
+  return n ? `<div style="${style}">${esc(n)}</div>` : '';
+}
+function oeeLabel(line){ const pr = DEPARTMENTS.find(x=>x.id==='produccion'); return L(pr,'f:'+line.key,line.label); }
+async function loadConfig(){
+  try{
+    const res = await storageGet('acta:config');
+    const c = res ? JSON.parse(res.value) : {};
+    config = { deptNames:c.deptNames||{}, people:c.people||{}, labels:c.labels||{} };
+    configLoaded = true;
+  }catch(e){ console.warn('config no cargada', e); }
+  return configLoaded;
+}
+function deptLabelItems(dept){
+  const it = [];
+  it.push(['notes','Título del cuadro de texto', dept.notesLabel]);
+  (dept.fields||[]).forEach(f=>it.push(['f:'+f.key,'Campo', f.label]));
+  (dept.textSections||[]).forEach(x=>it.push(['s:'+x.key,'Apartado de texto', x.label]));
+  (dept.photoSlots||[]).forEach(x=>{
+    it.push(['p:'+x.key,'Foto', x.label]);
+    if(x.pairedTextKey) it.push(['pt:'+x.pairedTextKey,'Comentarios de la foto', x.pairedTextLabel]);
+  });
+  if(dept.photosLabel) it.push(['photos','Galería de fotos', dept.photosLabel]);
+  if(dept.id==='produccion'){ it.push(['jarabes','Apartado','Jarabes']); it.push(['oeeTitle','Apartado','OEE por línea']); }
+  return it;
+}
+function namesEditorTemplate(){
+  return `
+    <div class="modal-head"><h3>Editar nombres</h3><button class="modal-close" id="namesClose">✕</button></div>
+    <p class="empty-note" style="margin:-6px 0 12px;">Cambia lo que quieras. Si dejas un campo vacío, vuelve el nombre original. Vale para todos los días y para todos los usuarios.</p>
+    ${DEPARTMENTS.map(dept=>`
+      <div style="border-top:1px solid var(--line); padding:12px 0;">
+        <div class="field" style="margin-bottom:6px;"><label>Departamento (${esc(dept.name)})</label>
+          <input type="text" data-n="dept|${dept.id}" value="${esc(config.deptNames[dept.id]||'')}" placeholder="${esc(dept.name)}"></div>
+        <div class="field" style="margin-bottom:6px;"><label>Responsable (opcional)</label>
+          <input type="text" data-n="person|${dept.id}" value="${esc(config.people[dept.id]||'')}" placeholder="Nombre de la persona"></div>
+        ${deptLabelItems(dept).map(([k,what,def])=>`
+          <div class="field" style="margin-bottom:6px;"><label>${esc(what)} (${esc(def)})</label>
+            <input type="text" data-n="lbl|${dept.id}|${k}" value="${esc(config.labels[dept.id+'|'+k]||'')}" placeholder="${esc(def)}"></div>`).join('')}
+      </div>`).join('')}
+    <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+      <button class="btn btn-reset" id="namesCancel">Cancelar</button>
+      <button class="btn btn-start" id="namesSave">Guardar nombres</button>
+    </div>`;
+}
+async function openNamesEditor(){
+  if(!configLoaded && !(await loadConfig())){ alert('No se han podido cargar los nombres guardados. Inténtalo de nuevo en unos segundos.'); return; }
+  const box = document.getElementById('namesBox');
+  box.innerHTML = namesEditorTemplate();
+  document.getElementById('namesOverlay').classList.add('open');
+  const close = ()=>document.getElementById('namesOverlay').classList.remove('open');
+  document.getElementById('namesClose').onclick = close;
+  document.getElementById('namesCancel').onclick = close;
+  document.getElementById('namesSave').onclick = async ()=>{
+    const next = { deptNames:{}, people:{}, labels:{} };
+    box.querySelectorAll('[data-n]').forEach(inp=>{
+      const v = inp.value.trim(); if(!v) return;
+      const [kind, id, key] = inp.dataset.n.split('|');
+      if(kind==='dept') next.deptNames[id] = v;
+      else if(kind==='person') next.people[id] = v;
+      else next.labels[id+'|'+key] = v;
+    });
+    try{
+      await storageSet('acta:config', JSON.stringify(next));
+      config = next; close(); render();
+    }catch(e){ alert('No se han podido guardar los nombres: '+(e && e.message ? e.message : e)); }
+  };
+}
 
 let state = { date: todayISO(), active: 'resumen', deptData: {}, timers: {} };
 let tickHandle = null;
@@ -507,10 +608,10 @@ function todayISO(){
 }
 function keyFor(date, id){ return 'acta:' + date + ':' + id; }
 
-/* ---------------- STORAGE (servidor propio + SQLite) ---------------- */
+/* ---------------- STORAGE (servidor propio, API clave-valor) ---------------- */
 function fetchWithTimeout(url, opts, ms){
   const controller = new AbortController();
-  const t = setTimeout(()=>controller.abort(), ms || 8000);
+  const t = setTimeout(()=>controller.abort(), ms || 30000);
   return fetch(url, Object.assign({}, opts, { signal: controller.signal }))
     .finally(()=> clearTimeout(t));
 }
@@ -548,28 +649,28 @@ function blankDeptData(){
     notes: '',
     jarabesNotes: '',
     fields: {},
+    extra: {},
     photos: [],
+    namedPhotos: {},
     mediaLink: ''
   };
 }
 async function loadDeptDay(date, deptId){
-  try{
-    const res = await storageGet(keyFor(date, deptId));
-    if(res) return JSON.parse(res.value);
-  }catch(e){ console.error('loadDeptDay', deptId, date, e); }
-  return blankDeptData();
+  // IMPORTANTE: si falla la lectura NO devolvemos un día en blanco (se machacarían los datos al guardar).
+  const res = await storageGet(keyFor(date, deptId));
+  if(!res) return blankDeptData();
+  const parsed = JSON.parse(res.value);
+  const d = Object.assign(blankDeptData(), parsed);
+  d.fields = d.fields || {}; d.extra = d.extra || {}; d.photos = d.photos || []; d.namedPhotos = d.namedPhotos || {};
+  return d;
 }
 async function loadDay(date){
   const data = {};
   await Promise.all(DEPARTMENTS.map(async dept=>{
     data[dept.id] = await loadDeptDay(date, dept.id);
   }));
-  try{
-    const metaRes = await storageGet(keyFor(date, 'meta'));
-    data._acciones = metaRes ? (JSON.parse(metaRes.value).acciones || 0) : 0;
-  }catch(e){
-    data._acciones = 0;
-  }
+  const metaRes = await storageGet(keyFor(date, 'meta'));
+  data._acciones = metaRes ? (JSON.parse(metaRes.value).acciones || 0) : 0;
   return data;
 }
 let saveTimeouts = {};
@@ -577,7 +678,7 @@ let pendingSaves = {};
 let saveErrorAlerted = new Set();
 async function doSaveNow(id, date, payload){
   try{
-    await storageSet(keyFor(date, id), JSON.stringify(payload), true);
+    await storageSet(keyFor(date, id), JSON.stringify(payload));
     setSaveState('saved');
     saveErrorAlerted.delete(id);
     await recordDayIndex(date);
@@ -586,8 +687,8 @@ async function doSaveNow(id, date, payload){
     console.error('Fallo al guardar', id, date, e);
     if(!saveErrorAlerted.has(id)){
       saveErrorAlerted.add(id);
-      const name = id==='meta' ? 'el resumen' : (DEPARTMENTS.find(x=>x.id===id)?.name||id);
-      alert('No se ha podido guardar "'+name+'".\nError: '+(e && e.message ? e.message : e)+'\n\nSi el error menciona tamaño/cuota, prueba a quitar fotos de otros días o avísame con este mensaje exacto para revisarlo.');
+      const name = id==='meta' ? 'el resumen' : (deptNameById(id));
+      alert('No se ha podido guardar "'+name+'".\nError: '+(e && e.message ? e.message : e)+'\n\nNo cierres la pestaña: se reintentará con el siguiente cambio. Si persiste, avisa a Aitor con este mensaje.');
     }
   }
 }
@@ -616,14 +717,17 @@ async function flushPendingSaves(){
     if(p) await doSaveNow(id, p.date, p.payload);
   }
 }
+const indexedDates = new Set();
 async function recordDayIndex(date){
+  if(indexedDates.has(date)) return;
+  indexedDates.add(date);
   try{
-    const res = await storageGet('acta:dias-guardados', true);
+    const res = await storageGet('acta:dias-guardados');
     let list = res ? JSON.parse(res.value) : [];
     if(!list.includes(date)){
       list.push(date);
       list.sort();
-      await storageSet('acta:dias-guardados', JSON.stringify(list), true);
+      await storageSet('acta:dias-guardados', JSON.stringify(list));
     }
   }catch(e){ /* noop */ }
 }
@@ -651,6 +755,15 @@ function fmt(sec){
 function startTimer(deptId){
   const d = state.deptData[deptId];
   if(d.running) return;
+  // Solo habla uno a la vez: al iniciar este, se paran los demás.
+  DEPARTMENTS.forEach(dep=>{
+    const o = state.deptData[dep.id];
+    if(dep.id !== deptId && o && o.running){
+      o.elapsedSec += (Date.now() - o.startedAt)/1000;
+      o.running = false; o.startedAt = null;
+      scheduleSave(dep.id);
+    }
+  });
   d.running = true;
   d.startedAt = Date.now();
   scheduleSave(deptId);
@@ -721,9 +834,9 @@ function makeNavButton(dept, isResumen){
   const li = document.createElement('li');
   const btn = document.createElement('button');
   const d = state.deptData[dept.id];
-  const filled = !isResumen && d && (d.notes.trim() || d.elapsedSec>0 || Object.values(d.fields||{}).some(v=>v));
+  const filled = !isResumen && d && ((d.notes||'').trim() || d.elapsedSec>0 || d.running || Object.values(d.fields||{}).some(v=>v) || Object.values(d.extra||{}).some(v=>v) || (d.photos||[]).length>0 || Object.keys(d.namedPhotos||{}).length>0);
   btn.className = 'nav-btn' + (state.active===dept.id ? ' active':'') + (filled ? ' filled':'');
-  btn.innerHTML = `<span class="dot"></span><span><span class="dept-name">${dept.name}</span>${dept.person ? `<span class="dept-person">${dept.person}</span>`:''}</span>`;
+  btn.innerHTML = `<span class="dot"></span><span class="dept-name">${esc(dn(dept))}</span>`;
   btn.onclick = ()=>{ state.active = dept.id; render(); };
   li.appendChild(btn);
   return li;
@@ -763,7 +876,7 @@ function resumenTemplate(){
     <div class="panel">
       <table class="resumen-table">
         <thead><tr>
-          <th>Departamento</th><th>Objetivo</th><th>Real</th><th class="bar-cell">Real vs objetivo</th>
+          <th>Departamento</th><th>Objetivo</th><th>Real</th><th class="bar-cell">Real vs objetivo</th><th class="no-print">Cronómetro</th>
         </tr></thead>
         <tbody id="resumenBody"></tbody>
       </table>
@@ -790,15 +903,16 @@ function renderResumenTable(){
     const pct = obj>0 ? Math.min(100, (real/obj)*100) : 0;
     const over = real > obj;
     rows += `<tr>
-      <td>${dept.name}</td>
+      <td>${esc(dn(dept))}</td>
       <td class="num">${obj.toFixed(1)} min</td>
       <td class="num ${over?'over-target':''}">${fmt(liveElapsed(d))}</td>
       <td class="bar-cell"><div class="bar-track"><div class="bar-fill ${over?'over':''}" style="width:${pct}%"></div></div></td>
+      <td class="no-print"><button class="btn ${d.running?'btn-stop':'btn-start'} btn-sm" data-toggletimer="${dept.id}">${d.running?'Parar':'Iniciar'}</button></td>
     </tr>`;
   });
   rows += `<tr class="row-total">
     <td>Total</td><td class="num">${totalObj.toFixed(1)} min</td>
-    <td class="num">${totalReal.toFixed(1)} min</td><td></td>
+    <td class="num">${totalReal.toFixed(1)} min</td><td></td><td class="no-print"></td>
   </tr>`;
   body.innerHTML = rows;
 
@@ -813,6 +927,12 @@ function renderResumenTable(){
   if(accIn) accIn.value = state.deptData._acciones||0;
 }
 function wireResumenEvents(){
+  document.getElementById('resumenBody').onclick = (e)=>{
+    const btn = e.target.closest('[data-toggletimer]');
+    if(!btn) return;
+    const id = btn.dataset.toggletimer;
+    if(state.deptData[id].running) stopTimer(id); else startTimer(id);
+  };
   document.getElementById('accionesInput').oninput = (e)=>{
     state.deptData._acciones = parseInt(e.target.value||0,10);
     scheduleSave('meta');
@@ -831,22 +951,48 @@ function informeTemplate(){
     const real = liveElapsed(d);
     const over = real > d.objetivo*60;
     const fieldsHtml = dept.fields.length ? `<div class="informe-kv">${dept.fields.map(f=>`
-        <div><span>${f.label}</span>${d.fields[f.key] ?? '—'}</div>`).join('')}</div>` : '';
-    const photosHtml = (d.photos||[]).length ? `<div class="informe-photos">${d.photos.map((p,i)=>`
-        <img src="${p.dataUrl}" data-lightbox="1" alt="${dept.name} foto ${i+1}">`).join('')}</div>` : '';
-    const linkHtml = d.mediaLink ? `<div class="informe-link">🔗 <a href="${d.mediaLink}" target="_blank" rel="noopener">${d.mediaLink}</a></div>` : '';
+        <div><span>${esc(L(dept,'f:'+f.key,f.label))}</span>${esc(d.fields[f.key] ?? '—')}</div>`).join('')}</div>` : '';
+    const textSectionsHtml = (dept.textSections||[]).map(sec=>`
+        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'s:'+sec.key,sec.label))}</h5>
+        <div class="informe-notes">${escapeHtml((d.extra && d.extra[sec.key]) || '')}</div>`).join('');
+    const namedPhotosHtml = dept.photoSlots ? dept.photoSlots.map(slot=>{
+      const pairedText = slot.pairedTextKey ? (d.extra && d.extra[slot.pairedTextKey]) || '' : '';
+      let photosMarkup;
+      if(slot.multi){
+        const arr = (d.namedPhotos && Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : [];
+        photosMarkup = arr.length
+          ? `<div class="informe-photos">${arr.map((p,i)=>`<img src="${safeImg(p)}" data-lightbox="1" alt="${esc(L(dept,'p:'+slot.key,slot.label))} ${i+1}">`).join('')}</div>`
+          : `<p class="empty-note">Sin foto.</p>`;
+      } else {
+        const photo = (d.namedPhotos && d.namedPhotos[slot.key] && !Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : null;
+        photosMarkup = photo
+          ? `<div class="informe-photos"><img src="${safeImg(photo)}" data-lightbox="1" alt="${esc(L(dept,'p:'+slot.key,slot.label))}"></div>`
+          : `<p class="empty-note">Sin foto.</p>`;
+      }
+      return `
+        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'p:'+slot.key,slot.label))}</h5>
+        ${photosMarkup}
+        ${slot.pairedTextKey ? `<div class="informe-notes">${escapeHtml(pairedText)}</div>` : ''}
+      `;
+    }).join('') : '';
+    const photosHtml = (!dept.noGenericPhotos && (d.photos||[]).length) ? `
+        ${dept.photoSlots ? `<h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${photosTitle(dept,'Fotos')}</h5>` : ''}
+        <div class="informe-photos">${d.photos.map((p,i)=>`
+        <img src="${safeImg(p)}" data-lightbox="1" alt="${esc(dn(dept))} foto ${i+1}">`).join('')}</div>` : '';
+    const linkHtml = d.mediaLink ? (safeUrl(d.mediaLink)
+      ? `<div class="informe-link">🔗 <a href="${esc(safeUrl(d.mediaLink))}" target="_blank" rel="noopener noreferrer">${esc(d.mediaLink)}</a></div>`
+      : `<div class="informe-link">🔗 ${esc(d.mediaLink)}</div>`) : '';
     const jarabesInformeHtml = dept.id === 'produccion' ? `
-        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">Jarabes</h5>
+        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'jarabes','Jarabes'))}</h5>
         <div class="informe-notes">${escapeHtml(d.jarabesNotes||'')}</div>` : '';
     const oeeInformeHtml = dept.id === 'produccion' ? `
-        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:12px 0 4px;">Evolución semanal OEE</h5>
+        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:12px 0 4px;">Evolución OEE</h5>
         <div id="oeeEvolution-informe"><p class="empty-note">Cargando evolución...</p></div>` : '';
     return `
       <div class="informe-dept">
         <div class="informe-dept-head">
           <div>
-            <h4>${dept.name}</h4>
-            <div class="person">${dept.person||''}</div>
+            <h4>${esc(dn(dept))}</h4>${personLine(dept,'font-size:12px;color:var(--ink-soft);')}
           </div>
           <div class="informe-time-wrap">
             <div class="informe-time ${over?'over':''}" data-timerfor="${dept.id}">${fmt(real)}</div>
@@ -854,12 +1000,24 @@ function informeTemplate(){
             <button class="btn ${d.running?'btn-stop':'btn-start'} btn-sm no-print" data-toggletimer="${dept.id}">${d.running?'Parar':'Iniciar'}</button>
           </div>
         </div>
-        ${fieldsHtml}
-        <div class="informe-notes">${escapeHtml(d.notes||'')}</div>
-        ${jarabesInformeHtml}
-        ${photosHtml}
-        ${linkHtml}
-        ${oeeInformeHtml}
+        ${dept.id === 'produccion' ? `
+          ${namedPhotosHtml}
+          <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'notes',dept.notesLabel))}</h5>
+          <div class="informe-notes">${escapeHtml(d.notes||'')}</div>
+          ${jarabesInformeHtml}
+          <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:12px 0 4px;">${esc(L(dept,'oeeTitle','OEE por línea'))}</h5>
+          ${fieldsHtml}
+          ${oeeInformeHtml}
+        ` : `
+          ${fieldsHtml}
+          ${textSectionsHtml}
+          <div class="informe-notes">${escapeHtml(d.notes||'')}</div>
+          ${jarabesInformeHtml}
+          ${namedPhotosHtml}
+          ${photosHtml}
+          ${linkHtml}
+          ${oeeInformeHtml}
+        `}
       </div>`;
   }).join('');
 
@@ -879,9 +1037,16 @@ function informeTemplate(){
   `;
 }
 function escapeHtml(str){
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  return String(str == null ? '' : str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const esc = escapeHtml;
+function safeUrl(u){
+  u = String(u||'').trim();
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+function safeImg(p){
+  const u = p && p.dataUrl;
+  return (typeof u === 'string' && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+\/=]+$/.test(u)) ? u : '';
 }
 function wireInformeEvents(){
   document.getElementById('backToResumenBtn').onclick = ()=>{ state.active='resumen'; render(); };
@@ -917,7 +1082,7 @@ function renderKpiStripOnly(){
   `;
 }
 
-/* ---- evolución semanal OEE (2 líneas) ---- */
+/* ---- evolución OEE (2 líneas) con medias semanal y mensual ---- */
 function getWeekDates(isoDateStr){
   const [y,m,dd] = isoDateStr.split('-').map(Number);
   const d = new Date(y, m-1, dd);
@@ -931,27 +1096,111 @@ function getWeekDates(isoDateStr){
   }
   return dates;
 }
+function getMonthWeekdayDates(isoDateStr){
+  const [y,m,dd] = isoDateStr.split('-').map(Number);
+  const today = new Date(y, m-1, dd);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const dates = [];
+  for(let day=1; day<=daysInMonth; day++){
+    const dt = new Date(y, m-1, day);
+    if(dt > today) continue;               // día futuro, no cuenta
+    const dow = dt.getDay();
+    if(dow===0 || dow===6) continue;        // fin de semana, no cuenta
+    dates.push(localISO(dt));
+  }
+  return dates;
+}
+function average(values){
+  const clean = values.filter(v=>v!=null && !isNaN(v));
+  if(!clean.length) return null;
+  return clean.reduce((a,b)=>a+b,0)/clean.length;
+}
+/* Copia local de los OEE en este navegador. Si el servidor pierde datos (disco gratuito de Render),
+   los días que falten se reponen solos desde aquí. */
+function readOeeCache(){ try{ return JSON.parse(localStorage.getItem('acta:oeeCache')||'{}') || {}; }catch(e){ return {}; } }
+function writeOeeCache(c){ try{ localStorage.setItem('acta:oeeCache', JSON.stringify(c)); }catch(e){} }
+function cacheOee(date, l29, l28){
+  const c = readOeeCache(); c[date] = { oee_l29: l29 ?? '', oee_l28: l28 ?? '' }; writeOeeCache(c);
+}
+async function reseedOee(date, v){
+  try{
+    const dd = await loadDeptDay(date, 'produccion');
+    if(dd.fields.oee_l29 || dd.fields.oee_l28) return;      // ya hay datos: no se toca
+    dd.fields.oee_l29 = v.oee_l29; dd.fields.oee_l28 = v.oee_l28;
+    await storageSet(keyFor(date,'produccion'), JSON.stringify(dd));
+  }catch(e){ /* se reintentará la próxima vez */ }
+}
+async function loadOeeRange(dates){
+  const sorted = [...dates].sort();
+  try{
+    const res = await fetchWithTimeout('/api/oee?from='+sorted[0]+'&to='+sorted[sorted.length-1]);
+    if(res.ok){
+      const j = await res.json();
+      if(j && typeof j === 'object'){
+        const cache = readOeeCache(); let changed = false;
+        for(const date of sorted){
+          const sv = j[date];
+          if(sv){
+            const v = { oee_l29: sv.oee_l29 ?? '', oee_l28: sv.oee_l28 ?? '' };
+            if(date !== state.date && JSON.stringify(cache[date]) !== JSON.stringify(v)){ cache[date] = v; changed = true; }
+          } else if(date !== state.date && cache[date] && (cache[date].oee_l29 !== '' || cache[date].oee_l28 !== '')){
+            j[date] = cache[date];          // el servidor no lo tiene: se muestra y se repone
+            reseedOee(date, cache[date]);
+          }
+        }
+        if(changed) writeOeeCache(cache);
+        return j;
+      }
+    }
+  }catch(e){ console.warn('api/oee no disponible, uso lectura completa', e); }
+  const out = {};
+  await Promise.all(sorted.map(async date=>{
+    const dd = await loadDeptDay(date, 'produccion');
+    out[date] = dd.fields || {};
+  }));
+  return out;
+}
 async function renderOeeCharts(containerId){
   const container = document.getElementById(containerId);
   if(!container) return;
   const weekDates = getWeekDates(state.date);
-  const dayCache = {};
-  for(const date of weekDates){
-    dayCache[date] = (date === state.date) ? state.deptData.produccion : await loadDeptDay(date, 'produccion');
+  const monthDates = getMonthWeekdayDates(state.date);
+  const neededDates = Array.from(new Set([...weekDates, ...monthDates]));
+  const dateAtStart = state.date;
+  let oeeMap;
+  try{
+    oeeMap = await loadOeeRange(neededDates);
+  }catch(e){
+    if(document.getElementById(containerId) === container) container.innerHTML = '<p class="empty-note">No se ha podido cargar la evolución del OEE. Vuelve a abrir esta pestaña.</p>';
+    return;
   }
+  if(state.date !== dateAtStart || !document.getElementById(containerId)) return; // cambió de día/vista mientras cargaba
+  const valueFor = (date, lineKey)=>{
+    const fields = (date === state.date) ? (state.deptData.produccion.fields || {}) : (oeeMap[date] || {});
+    const raw = fields[lineKey];
+    if(raw === null || raw === undefined || raw === '') return null;
+    const parsed = parseFloat(raw);
+    return isNaN(parsed) ? null : parsed;
+  };
   container.innerHTML = OEE_LINES.map(line=>{
-    const points = weekDates.map(date=>{
-      const dd = dayCache[date];
-      const raw = dd && dd.fields ? dd.fields[line.key] : null;
-      let v = null;
-      if(raw !== null && raw !== undefined && raw !== ''){
-        const parsed = parseFloat(raw);
-        if(!isNaN(parsed)) v = parsed;
-      }
-      return { date, oee: v };
-    });
+    const points = weekDates.map(date=>({ date, oee: valueFor(date, line.key) }));
+    // media semanal: solo días L-V, sin contar futuros ni vacíos
+    const today = new Date(state.date+'T00:00:00');
+    const weekAvgVals = weekDates.filter(date=>{
+      const dt = new Date(date+'T00:00:00');
+      const dow = dt.getDay();
+      return dow!==0 && dow!==6 && dt<=today;
+    }).map(date=> valueFor(date, line.key));
+    const weekAvg = average(weekAvgVals);
+    const monthAvg = average(monthDates.map(date=> valueFor(date, line.key)));
     return `<div class="oee-chart-block">
-      <div class="oee-chart-title">${line.label}</div>
+      <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:6px;">
+        <div class="oee-chart-title">${esc(oeeLabel(line))}</div>
+        <div style="font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--ink-soft);">
+          Semana: <strong style="color:var(--ink);">${weekAvg!=null?weekAvg.toFixed(1)+'%':'—'}</strong>
+          &nbsp;·&nbsp; Mes: <strong style="color:var(--ink);">${monthAvg!=null?monthAvg.toFixed(1)+'%':'—'}</strong>
+        </div>
+      </div>
       ${buildOeeChartSvg(points)}
     </div>`;
   }).join('');
@@ -1007,28 +1256,112 @@ function deptTemplate(dept){
   if(dept.fields.length){
     fieldsHtml = `<div class="field-grid">` + dept.fields.map(f=>`
       <div class="field">
-        <label>${f.label}</label>
-        <input type="${f.type}" data-fieldkey="${f.key}" value="${d.fields[f.key] ?? ''}">
+        <label>${esc(L(dept,'f:'+f.key,f.label))}</label>
+        <input type="${f.type}" data-fieldkey="${f.key}" ${f.type==='number'?'step="any" inputmode="decimal"':''} value="${esc(d.fields[f.key] ?? '')}">
       </div>`).join('') + `</div>`;
   }
+  const textSectionsHtml = (dept.textSections||[]).map(sec => `
+      <div class="field" style="margin-bottom:14px;">
+        <label style="display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);margin-bottom:4px;">${esc(L(dept,'s:'+sec.key,sec.label))}</label>
+        <textarea data-extrakey="${sec.key}" placeholder="Escribe aquí...">${esc((d.extra && d.extra[sec.key]) || '')}</textarea>
+      </div>`).join('');
   const jarabesHtml = dept.id === 'produccion' ? `
       <div class="media-block">
-        <h3>Jarabes</h3>
-        <textarea id="jarabesArea" placeholder="Comentarios de jarabes...">${d.jarabesNotes||''}</textarea>
+        <h3>${esc(L(dept,'jarabes','Jarabes'))}</h3>
+        <textarea id="jarabesArea" placeholder="Comentarios de jarabes...">${esc(d.jarabesNotes||'')}</textarea>
       </div>` : '';
   const oeeHtml = dept.id === 'produccion' ? `
       <div class="media-block">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <h3 style="margin:0;">Evolución semanal OEE</h3>
+          <h3 style="margin:0;">Evolución OEE</h3>
           <button class="btn btn-reset no-print" id="editWeekBtn" style="padding:6px 12px; font-size:12px;">Rellenar / corregir semana</button>
         </div>
         <div id="oeeEvolution-dept"><p class="empty-note">Cargando evolución...</p></div>
       </div>` : '';
+
+  const photoSlotHtml = (slot) => {
+    let photoWidget;
+    if(slot.multi){
+      const arr = (d.namedPhotos && Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : [];
+      const maxN = slot.max || 6;
+      photoWidget = `<div class="photo-strip" data-pastetarget="multislot:${slot.key}" tabindex="0">
+        ${arr.map((p,i)=>`
+          <div class="photo-thumb">
+            <img src="${safeImg(p)}" alt="${esc(L(dept,'p:'+slot.key,slot.label))} ${i+1}" style="cursor:zoom-in;">
+            <button data-removemultislotphoto="${slot.key}:${i}" title="Quitar foto">✕</button>
+          </div>`).join('')}
+        ${arr.length < maxN ? `<label class="add-photo-btn" for="slotphoto-${slot.key}">+ Foto<input type="file" id="slotphoto-${slot.key}" data-multislotphotoinput="${slot.key}" accept="image/*" style="display:none;"></label>` : ''}
+      </div>
+      ${arr.length < maxN ? `<p class="empty-note">O haz clic aquí y pega una imagen (Ctrl+V).</p>` : ''}`;
+    } else {
+      const photo = (d.namedPhotos && d.namedPhotos[slot.key] && !Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : null;
+      photoWidget = photo
+        ? `<div class="photo-strip"><div class="photo-thumb">
+             <img src="${safeImg(photo)}" alt="${esc(L(dept,'p:'+slot.key,slot.label))}" style="cursor:zoom-in;">
+             <button data-removeslotphoto="${slot.key}" title="Quitar foto">✕</button>
+           </div></div>`
+        : `<div class="photo-strip" data-pastetarget="slot:${slot.key}" tabindex="0"><label class="add-photo-btn" for="slotphoto-${slot.key}">+ Foto<input type="file" id="slotphoto-${slot.key}" data-slotphotoinput="${slot.key}" accept="image/*" style="display:none;"></label></div>
+           <p class="empty-note">O haz clic aquí y pega una imagen (Ctrl+V).</p>`;
+    }
+    const pairedHtml = slot.pairedTextKey ? `
+      <div class="field" style="margin-top:8px; max-width:420px;">
+        <label style="display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);margin-bottom:4px;">${esc(L(dept,'pt:'+slot.pairedTextKey,slot.pairedTextLabel))}</label>
+        <textarea data-extrakey="${slot.pairedTextKey}" style="min-height:70px;" placeholder="Escribe aquí...">${esc((d.extra && d.extra[slot.pairedTextKey]) || '')}</textarea>
+      </div>` : '';
+    return `
+      <div style="margin-bottom:18px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);margin-bottom:6px;">${esc(L(dept,'p:'+slot.key,slot.label))}</div>
+        ${photoWidget}
+        ${pairedHtml}
+      </div>`;
+  };
+  const namedSlotsHtml = dept.photoSlots ? dept.photoSlots.map(photoSlotHtml).join('') : '';
+  const maxPhotos = dept.maxPhotos || 2;
+  const genericGalleryHtml = dept.noGenericPhotos ? '' : `
+        <div style="${dept.photoSlots ? 'margin-top:18px; padding-top:14px; border-top:1px solid var(--line);' : ''}">
+          ${dept.photoSlots ? `<div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);margin-bottom:6px;">${photosTitle(dept,'Fotos')}</div>` : ''}
+          <div class="photo-strip" id="photoStrip" data-pastetarget="generic" tabindex="0">
+            ${(d.photos||[]).map((p,i)=>`
+              <div class="photo-thumb">
+                <img src="${safeImg(p)}" alt="Foto ${i+1}" style="cursor:zoom-in;">
+                <button data-removephoto="${i}" title="Quitar foto">✕</button>
+              </div>`).join('')}
+            ${(d.photos||[]).length < maxPhotos ? `
+              <label class="add-photo-btn" for="photoInput">+ Foto<input type="file" id="photoInput" accept="image/*" style="display:none;"></label>
+            ` : ''}
+          </div>
+        </div>`;
+  const topSlotsHtml = (dept.photoSlots && dept.slotsAtTop) ? `
+      <div class="panel fields" style="margin-bottom:18px;">
+        ${namedSlotsHtml}
+      </div>` : '';
+  const photosBlockHtml = `
+      <div class="media-block">
+        ${(!dept.slotsAtTop) ? `<h3>${dept.photoSlots ? 'Fotos' : photosTitle(dept,'Fotos y vídeo')}</h3>` : (!dept.noGenericPhotos ? `<h3>${photosTitle(dept,'Fotos y vídeo')}</h3>` : '')}
+        ${!dept.photoSlots ? `<p class="media-hint">Fotos: máx. ${maxPhotos}, se comprimen automáticamente. Haz clic en el recuadro de fotos y pega una imagen (Ctrl+V), o sube un archivo. Para vídeo o más fotos, usa Teams/OneDrive y pega aquí el enlace.</p>` : ''}
+        ${dept.slotsAtTop ? '' : namedSlotsHtml}
+        ${dept.slotsAtTop ? (dept.noGenericPhotos ? '' : `<div class="photo-strip" id="photoStrip" data-pastetarget="generic" tabindex="0">
+            ${(d.photos||[]).map((p,i)=>`
+              <div class="photo-thumb">
+                <img src="${safeImg(p)}" alt="Foto ${i+1}" style="cursor:zoom-in;">
+                <button data-removephoto="${i}" title="Quitar foto">✕</button>
+              </div>`).join('')}
+            ${(d.photos||[]).length < maxPhotos ? `
+              <label class="add-photo-btn" for="photoInput">+ Foto<input type="file" id="photoInput" accept="image/*" style="display:none;"></label>
+            ` : ''}
+          </div>
+          ${(d.photos||[]).length < maxPhotos ? `<p class="empty-note">O haz clic aquí y pega una imagen (Ctrl+V).</p>` : ''}`) : genericGalleryHtml}
+        <div class="field link-field" style="margin-top:14px;">
+          <label>Enlace a vídeo / documento (Teams, OneDrive, SharePoint...)</label>
+          <input type="text" id="mediaLinkInput" placeholder="https://..." value="${esc(d.mediaLink||'')}">
+        </div>
+      </div>`;
+
   return `
     <div class="topline">
       <div>
-        <div class="eyebrow">${prettyDate(state.date)} · ${dept.person||''}</div>
-        <h2>${dept.name}</h2>
+        <div class="eyebrow">${prettyDate(state.date)}</div>
+        <h2>${esc(dn(dept))}</h2>${personLine(dept,'font-size:13px;color:var(--ink-soft);margin-top:2px;')}
       </div>
       <div class="save-state" id="saveState">—</div>
     </div>
@@ -1052,32 +1385,27 @@ function deptTemplate(dept){
         <button class="btn btn-reset" id="resetBtn">Reiniciar</button>
       </div>
     </div>
-
+    ${dept.id === 'produccion' ? '' : topSlotsHtml}
     <div class="panel fields">
-      ${fieldsHtml}
-      <h3>${dept.notesLabel}</h3>
-      <textarea id="notesArea" placeholder="Escribe aquí...">${d.notes}</textarea>
-      ${jarabesHtml}
-
-      <div class="media-block">
-        <h3>Fotos y vídeo</h3>
-        <p class="media-hint">Fotos: máx. 2, se comprimen automáticamente. Para vídeo o varias fotos, sube el archivo a Teams/OneDrive y pega aquí el enlace.</p>
-        <div class="photo-strip" id="photoStrip">
-          ${(d.photos||[]).map((p,i)=>`
-            <div class="photo-thumb">
-              <img src="${p.dataUrl}" alt="Foto ${i+1}" data-viewphoto="${i}" style="cursor:zoom-in;">
-              <button data-removephoto="${i}" title="Quitar foto">✕</button>
-            </div>`).join('')}
-          ${(d.photos||[]).length < 2 ? `
-            <label class="add-photo-btn" for="photoInput">+ Foto<input type="file" id="photoInput" accept="image/*" style="display:none;"></label>
-          ` : ''}
+      ${dept.id === 'produccion' ? `
+        ${namedSlotsHtml}
+        <h3>${esc(L(dept,'notes',dept.notesLabel))}</h3>
+        <textarea id="notesArea" placeholder="Escribe aquí...">${esc(d.notes)}</textarea>
+        ${jarabesHtml}
+        <div class="media-block">
+          <h3>${esc(L(dept,'oeeTitle','OEE por línea'))}</h3>
+          ${fieldsHtml}
         </div>
-        <div class="field link-field">
-          <label>Enlace a vídeo / documento (Teams, OneDrive, SharePoint...)</label>
-          <input type="text" id="mediaLinkInput" placeholder="https://..." value="${d.mediaLink||''}">
-        </div>
-      </div>
-      ${oeeHtml}
+        ${oeeHtml}
+      ` : `
+        ${fieldsHtml}
+        ${textSectionsHtml}
+        <h3>${esc(L(dept,'notes',dept.notesLabel))}</h3>
+        <textarea id="notesArea" placeholder="Escribe aquí...">${esc(d.notes)}</textarea>
+        ${jarabesHtml}
+        ${photosBlockHtml}
+        ${oeeHtml}
+      `}
     </div>
   `;
 }
@@ -1088,7 +1416,7 @@ function wireDeptEvents(dept){
   const resetBtn = document.getElementById('resetBtn');
   if(startBtn) startBtn.onclick = ()=>startTimer(dept.id);
   if(stopBtn) stopBtn.onclick = ()=>stopTimer(dept.id);
-  if(resetBtn) resetBtn.onclick = ()=>{ if(confirm('¿Reiniciar el tiempo de '+dept.name+'?')) resetTimer(dept.id); };
+  if(resetBtn) resetBtn.onclick = ()=>{ if(confirm('¿Reiniciar el tiempo de '+dn(dept)+'?')) resetTimer(dept.id); };
   if(d.running) ensureTicking();
 
   document.getElementById('objetivoInput').oninput = (e)=>{
@@ -1115,24 +1443,59 @@ function wireDeptEvents(dept){
     inp.oninput = (e)=>{
       d.fields[e.target.dataset.fieldkey] = e.target.value;
       scheduleSave(dept.id);
+      if(dept.id === 'produccion'){
+        cacheOee(state.date, d.fields.oee_l29, d.fields.oee_l28);
+        clearTimeout(window.__oeeRefresh);
+        window.__oeeRefresh = setTimeout(()=>renderOeeCharts('oeeEvolution-dept'), 700);
+      }
+    };
+  });
+
+  async function addPhotoFile(file, target){
+    if(!file) return;
+    try{
+      const dataUrl = await compressImage(file, 900, 0.6);
+      if(target.type === 'generic'){
+        d.photos = d.photos || [];
+        d.photos.push({ dataUrl });
+      } else if(target.type === 'slot'){
+        d.namedPhotos = d.namedPhotos || {};
+        d.namedPhotos[target.key] = { dataUrl };
+      } else if(target.type === 'multislot'){
+        d.namedPhotos = d.namedPhotos || {};
+        if(!Array.isArray(d.namedPhotos[target.key])) d.namedPhotos[target.key] = [];
+        d.namedPhotos[target.key].push({ dataUrl });
+      }
+      scheduleSave(dept.id);
+      render();
+    }catch(err){
+      alert('No se ha podido procesar la foto. Prueba con otra imagen.');
+    }
+  }
+  function getImageFromClipboard(e){
+    const items = (e.clipboardData || window.clipboardData) ? (e.clipboardData || window.clipboardData).items : null;
+    if(!items) return null;
+    for(const item of items){
+      if(item.type && item.type.indexOf('image/') === 0){
+        return item.getAsFile();
+      }
+    }
+    return null;
+  }
+  document.querySelectorAll('[data-pastetarget]').forEach(el=>{
+    el.onpaste = (e)=>{
+      const file = getImageFromClipboard(e);
+      if(file){
+        e.preventDefault();
+        const [type, key] = el.dataset.pastetarget.split(':');
+        addPhotoFile(file, type === 'generic' ? { type:'generic' } : { type, key });
+      }
     };
   });
 
   const photoInput = document.getElementById('photoInput');
   if(photoInput){
-    photoInput.onchange = async (e)=>{
-      const file = e.target.files[0];
-      if(!file) return;
-      try{
-        const dataUrl = await compressImage(file, 480, 0.45);
-        d.photos = d.photos || [];
-        d.photos.push({ dataUrl });
-        scheduleSave(dept.id);
-        render();
-      }catch(err){
-        alert('No se ha podido procesar la foto. Prueba con otra imagen o usa el campo de enlace.');
-      }
-    };
+    photoInput.onchange = (e)=> addPhotoFile(e.target.files[0], { type:'generic' });
   }
   document.querySelectorAll('[data-removephoto]').forEach(btn=>{
     btn.onclick = ()=>{
@@ -1144,6 +1507,39 @@ function wireDeptEvents(dept){
   });
   document.querySelectorAll('[data-viewphoto]').forEach(img=>{
     img.onclick = ()=> openLightbox(img.src);
+  });
+  document.querySelectorAll('.photo-thumb img').forEach(img=>{
+    if(!img.onclick) img.onclick = ()=> openLightbox(img.src);
+  });
+  document.querySelectorAll('[data-extrakey]').forEach(ta=>{
+    ta.oninput = (e)=>{
+      d.extra = d.extra || {};
+      d.extra[e.target.dataset.extrakey] = e.target.value;
+      scheduleSave(dept.id);
+    };
+  });
+  document.querySelectorAll('[data-slotphotoinput]').forEach(inp=>{
+    inp.onchange = (e)=> addPhotoFile(e.target.files[0], { type:'slot', key: inp.dataset.slotphotoinput });
+  });
+  document.querySelectorAll('[data-removeslotphoto]').forEach(btn=>{
+    btn.onclick = ()=>{
+      const slotKey = btn.dataset.removeslotphoto;
+      if(d.namedPhotos) delete d.namedPhotos[slotKey];
+      scheduleSave(dept.id);
+      render();
+    };
+  });
+  document.querySelectorAll('[data-multislotphotoinput]').forEach(inp=>{
+    inp.onchange = (e)=> addPhotoFile(e.target.files[0], { type:'multislot', key: inp.dataset.multislotphotoinput });
+  });
+  document.querySelectorAll('[data-removemultislotphoto]').forEach(btn=>{
+    btn.onclick = ()=>{
+      const [slotKey, idxStr] = btn.dataset.removemultislotphoto.split(':');
+      const idx = parseInt(idxStr, 10);
+      if(d.namedPhotos && Array.isArray(d.namedPhotos[slotKey])) d.namedPhotos[slotKey].splice(idx,1);
+      scheduleSave(dept.id);
+      render();
+    };
   });
   const mediaLinkInput = document.getElementById('mediaLinkInput');
   if(mediaLinkInput){
@@ -1164,14 +1560,17 @@ function wireDeptEvents(dept){
 async function openWeekEditor(){
   const weekDates = getWeekDates(state.date);
   const dayLabels = ['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
-  const rows = await Promise.all(weekDates.map(async (date, i)=>{
-    const dd = (date === state.date) ? state.deptData.produccion : await loadDeptDay(date, 'produccion');
+  let oeeMap;
+  try{ oeeMap = await loadOeeRange(weekDates); }
+  catch(e){ alert('No se ha podido cargar la semana. Inténtalo de nuevo.'); return; }
+  const rows = weekDates.map((date, i)=>{
+    const f = (date === state.date) ? (state.deptData.produccion.fields || {}) : (oeeMap[date] || {});
     return {
       date, label: dayLabels[i],
-      l29: (dd.fields && dd.fields.oee_l29 != null) ? dd.fields.oee_l29 : '',
-      l28: (dd.fields && dd.fields.oee_l28 != null) ? dd.fields.oee_l28 : ''
+      l29: f.oee_l29 != null ? f.oee_l29 : '',
+      l28: f.oee_l28 != null ? f.oee_l28 : ''
     };
-  }));
+  });
   document.getElementById('weekEditorBox').innerHTML = weekEditorTemplate(rows);
   document.getElementById('weekEditorOverlay').classList.add('open');
   document.getElementById('weekEditorClose').onclick = closeWeekEditor;
@@ -1191,8 +1590,8 @@ function weekEditorTemplate(rows){
         ${rows.map((r,i)=>`
           <tr>
             <td class="day-cell">${r.label}<span>${r.date}</span></td>
-            <td><input type="number" step="0.1" data-weekrow="${i}" data-line="l29" value="${r.l29}"></td>
-            <td><input type="number" step="0.1" data-weekrow="${i}" data-line="l28" value="${r.l28}"></td>
+            <td><input type="number" step="0.1" data-weekrow="${i}" data-line="l29" value="${esc(r.l29)}"></td>
+            <td><input type="number" step="0.1" data-weekrow="${i}" data-line="l28" value="${esc(r.l28)}"></td>
           </tr>`).join('')}
       </tbody>
     </table>
@@ -1219,15 +1618,20 @@ async function saveWeekEditor(weekDates){
     if(date === state.date){
       state.deptData.produccion.fields.oee_l29 = l29;
       state.deptData.produccion.fields.oee_l28 = l28;
+      cacheOee(date, l29, l28);
       scheduleSave('produccion');
       continue;
     }
-    const dd = await loadDeptDay(date, 'produccion');
+    let dd;
+    try{ dd = await loadDeptDay(date, 'produccion'); }
+    catch(e){ alert('No se ha podido leer el día '+date+' y NO se ha modificado. Inténtalo de nuevo.'); continue; }
+    cacheOee(date, l29, l28);
+    if((dd.fields.oee_l29 ?? '') === l29 && (dd.fields.oee_l28 ?? '') === l28) continue; // sin cambios
     dd.fields = dd.fields || {};
     dd.fields.oee_l29 = l29;
     dd.fields.oee_l28 = l28;
     try{
-      await storageSet(keyFor(date,'produccion'), JSON.stringify(dd), true);
+      await storageSet(keyFor(date,'produccion'), JSON.stringify(dd));
       await recordDayIndex(date);
     }catch(e){
       alert('No se ha podido guardar el día '+date+'.');
@@ -1283,11 +1687,73 @@ async function switchDay(date){
     if(retry) retry.onclick = (ev)=>{ ev.preventDefault(); switchDay(date); };
   }
 }
+/* Refresco automático de Resumen/Informe: ves lo que meten los demás sin recargar.
+   Nunca en la vista de un departamento (para no pisar lo que se está escribiendo). */
+let refreshing = false;
+async function refreshSharedViews(){
+  if(refreshing || document.hidden) return;
+  if(state.active !== 'resumen' && state.active !== 'informe') return;
+  if(Object.keys(pendingSaves).length || Object.values(state.deptData).some(d=>d && d.running)) return;
+  if(document.getElementById('weekEditorOverlay').classList.contains('open') || document.getElementById('lightbox').classList.contains('open')) return;
+  refreshing = true;
+  const dateAtStart = state.date;
+  try{
+    await loadConfig();
+    const fresh = await loadDay(dateAtStart);
+    if(state.date === dateAtStart && !Object.keys(pendingSaves).length && (state.active==='resumen'||state.active==='informe')){
+      state.deptData = fresh; render();
+    }
+  }catch(e){ /* sin conexión: se reintenta en 30 s */ }
+  refreshing = false;
+}
+/* Copia de seguridad (el disco gratuito de Render puede borrarse al redesplegar) */
+function setupBackupUi(){
+  const foot = document.getElementById('syncNote');
+  if(!foot) return;
+  foot.insertAdjacentHTML('afterend', `
+    <div class="sidebar-foot" style="display:block;margin-top:6px;">
+      <a href="/api/backup" download="acta-top20-copia.json" style="color:inherit;">⬇ Copia de seguridad</a><br>
+      <a href="#" id="namesLink" style="color:inherit;">✎ Editar nombres</a><br>
+      <a href="#" id="restoreLink" style="color:inherit;">⬆ Restaurar copia</a>
+      <input type="file" id="restoreInput" accept="application/json,.json" style="display:none;">
+    </div>`);
+  document.getElementById('namesLink').onclick = (e)=>{ e.preventDefault(); openNamesEditor(); };
+  document.getElementById('restoreLink').onclick = (e)=>{ e.preventDefault(); document.getElementById('restoreInput').click(); };
+  document.getElementById('restoreInput').onchange = async (e)=>{
+    const f = e.target.files[0]; e.target.value = '';
+    if(!f) return;
+    if(!confirm('Restaurar "'+f.name+'" REEMPLAZARÁ todos los datos actuales del tablero. ¿Continuar?')) return;
+    try{
+      const data = JSON.parse(await f.text());
+      const res = await fetchWithTimeout('/api/restore', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ data }) }, 120000);
+      if(!res.ok) throw new Error('HTTP '+res.status);
+      alert('Copia restaurada.'); location.reload();
+    }catch(err){ alert('No se ha podido restaurar: '+(err && err.message ? err.message : err)); }
+  };
+}
 async function init(){
   const picker = document.getElementById('datePick');
   picker.value = todayISO();
-  picker.onchange = (e)=> switchDay(e.target.value);
-  window.addEventListener('beforeunload', ()=>{ flushPendingSaves(); });
+  picker.onchange = (e)=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){ e.target.value = state.date; return; }
+    switchDay(e.target.value);
+  };
+  window.addEventListener('beforeunload', (e)=>{
+    if(Object.keys(pendingSaves).length){
+      flushPendingSaves();
+      e.preventDefault(); e.returnValue = ''; // avisa si hay cambios aún sin guardar
+    }
+  });
+  document.addEventListener('keydown', (e)=>{ if(e.key === 'Escape'){ closeLightbox(); closeWeekEditor(); document.getElementById('namesOverlay').classList.remove('open'); } });
+  if(/\.github\.io$/.test(location.hostname)){
+    const b = document.createElement('div');
+    b.style.cssText = 'background:#B3261E;color:#fff;padding:10px 16px;font:600 13px IBM Plex Sans,sans-serif;text-align:center;';
+    b.textContent = 'Esta copia de GitHub Pages NO tiene servidor: no se puede guardar nada. Usa la dirección de Render.';
+    document.body.prepend(b);
+  }
+  setupBackupUi();
+  setInterval(refreshSharedViews, 30000);
+  await loadConfig();
   renderNav();
   await switchDay(todayISO());
 }
