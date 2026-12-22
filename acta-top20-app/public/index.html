@@ -235,6 +235,11 @@
   .btn-reset{background:transparent; color:var(--ink-soft); border:1px solid var(--line);}
   .over-target{color:var(--red) !important;}
 
+  .sec-block + .sec-block{margin-top:16px; padding-top:16px; border-top:1px solid var(--line);}
+  .ord-row{display:flex; align-items:center; gap:6px; padding:3px 0; font-size:13px;}
+  .ord-row span{flex:1;}
+  .ord-row button{border:1px solid var(--line); background:#fff; border-radius:6px; width:28px; height:26px; cursor:pointer; font-size:13px;}
+  .ord-row button:disabled{opacity:.3; cursor:default;}
   .fields h3{
     font-family:'Barlow Condensed', sans-serif;
     font-size:18px;
@@ -319,6 +324,7 @@
   .media-block h3{margin-bottom:8px;}
   .media-hint{font-size:12px; color:var(--ink-soft); margin:-4px 0 12px;}
   .photo-strip{display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;}
+  .photo-strip[data-pastetarget]:hover{outline:2px dashed var(--amber); outline-offset:3px; border-radius:8px;}
   .photo-strip[tabindex]:focus{outline:2px solid var(--amber); outline-offset:3px; border-radius:8px;}
   .photo-thumb{
     position:relative; width:84px; height:84px; border-radius:7px; overflow:hidden;
@@ -482,7 +488,12 @@ const DEPARTMENTS = [
       {key:'ett', label:'ETT', type:'number'},
     ], notesLabel:'Comentarios' },
   { id:'controller', name:'Controller', fields:[], notesLabel:'Comentarios' },
-  { id:'logistica', name:'Logística', fields:[], notesLabel:'Comentarios generales',
+  { id:'logistica', name:'Logística', fields:[
+      {key:'occ_marcilla', label:'Ocupación Marcilla', type:'number'},
+      {key:'occ_riberagua', label:'Ocupación Riberagua', type:'number'},
+      {key:'occ_arnedo', label:'Ocupación Arnedo', type:'number'},
+      {key:'occ_total', label:'Ocupación total', type:'number', computed:['occ_marcilla','occ_riberagua','occ_arnedo']},
+    ], notesLabel:'Comentarios generales',
     noGenericPhotos: true,
     photoSlots:[
       {key:'planSemanal', label:'Planificación semanal'},
@@ -508,6 +519,7 @@ const DEPARTMENTS = [
     photoSlots:[
       {key:'l9', label:'L9', pairedTextKey:'comentariosL9', pairedTextLabel:'Comentarios L9'},
       {key:'l8', label:'L8', pairedTextKey:'comentariosL8', pairedTextLabel:'Comentarios L8'},
+      {key:'capturaProd', label:'Captura de producción'},
     ]
   },
   { id:'mto', name:'Mantenimiento', fields:[], notesLabel:'Incidencias' },
@@ -520,7 +532,7 @@ const OEE_LINES = [
 ];
 
 /* ---------------- NOMBRES EDITABLES (config global, no depende del día) ---------------- */
-let config = { deptNames:{}, people:{}, labels:{} };
+let config = { deptNames:{}, people:{}, labels:{}, deptOrder:[], sectionOrder:{} };
 let configLoaded = false;
 function dn(dept){ return (config.deptNames && config.deptNames[dept.id]) || dept.name; }
 function deptNameById(id){ const d = DEPARTMENTS.find(x=>x.id===id); return d ? dn(d) : id; }
@@ -535,7 +547,7 @@ async function loadConfig(){
   try{
     const res = await storageGet('acta:config');
     const c = res ? JSON.parse(res.value) : {};
-    config = { deptNames:c.deptNames||{}, people:c.people||{}, labels:c.labels||{} };
+    config = { deptNames:c.deptNames||{}, people:c.people||{}, labels:c.labels||{}, deptOrder:c.deptOrder||[], sectionOrder:c.sectionOrder||{} };
     configLoaded = true;
   }catch(e){ console.warn('config no cargada', e); }
   return configLoaded;
@@ -555,14 +567,16 @@ function deptLabelItems(dept){
 }
 function namesEditorTemplate(){
   return `
-    <div class="modal-head"><h3>Editar nombres</h3><button class="modal-close" id="namesClose">✕</button></div>
-    <p class="empty-note" style="margin:-6px 0 12px;">Cambia lo que quieras. Si dejas un campo vacío, vuelve el nombre original. Vale para todos los días y para todos los usuarios.</p>
-    ${DEPARTMENTS.map(dept=>`
+    <div class="modal-head"><h3>Editar nombres y orden</h3><button class="modal-close" id="namesClose">✕</button></div>
+    <p class="empty-note" style="margin:-6px 0 12px;">Cambia nombres y orden. Si dejas un nombre vacío, vuelve el original. Vale para todos los días y para todos los usuarios.</p>
+    <div style="padding:6px 0 12px;"><div style="font-weight:700;margin-bottom:4px;">Orden de los departamentos</div><div id="deptOrderBox"></div></div>
+    ${orderedDepts().map(dept=>`
       <div style="border-top:1px solid var(--line); padding:12px 0;">
         <div class="field" style="margin-bottom:6px;"><label>Departamento (${esc(dept.name)})</label>
           <input type="text" data-n="dept|${dept.id}" value="${esc(config.deptNames[dept.id]||'')}" placeholder="${esc(dept.name)}"></div>
         <div class="field" style="margin-bottom:6px;"><label>Responsable (opcional)</label>
           <input type="text" data-n="person|${dept.id}" value="${esc(config.people[dept.id]||'')}" placeholder="Nombre de la persona"></div>
+        <div style="margin:8px 0 10px;"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);margin-bottom:2px;">Orden de las secciones</div><div data-secorder="${dept.id}"></div></div>
         ${deptLabelItems(dept).map(([k,what,def])=>`
           <div class="field" style="margin-bottom:6px;"><label>${esc(what)} (${esc(def)})</label>
             <input type="text" data-n="lbl|${dept.id}|${k}" value="${esc(config.labels[dept.id+'|'+k]||'')}" placeholder="${esc(def)}"></div>`).join('')}
@@ -577,11 +591,39 @@ async function openNamesEditor(){
   const box = document.getElementById('namesBox');
   box.innerHTML = namesEditorTemplate();
   document.getElementById('namesOverlay').classList.add('open');
+  const tmpDeptOrder = orderedDepts().map(d=>d.id);
+  const tmpSecOrder = {};
+  DEPARTMENTS.forEach(d=>{ tmpSecOrder[d.id] = orderedBlocks(d); });
+  const orderRow = (label, key, i, n)=>`<div class="ord-row"><span>${esc(label)}</span>
+      <button data-mv="${key}|-1" ${i===0?'disabled':''} title="Subir">↑</button>
+      <button data-mv="${key}|1" ${i===n-1?'disabled':''} title="Bajar">↓</button></div>`;
+  const drawOrders = ()=>{
+    document.getElementById('deptOrderBox').innerHTML = tmpDeptOrder.map((id,i)=>orderRow(deptNameById(id), 'dept|'+id, i, tmpDeptOrder.length)).join('');
+    box.querySelectorAll('[data-secorder]').forEach(el=>{
+      const dept = DEPARTMENTS.find(x=>x.id===el.dataset.secorder);
+      const arr = tmpSecOrder[dept.id];
+      el.innerHTML = arr.map((bid,i)=>orderRow(blockLabel(dept,bid), 'sec|'+dept.id+'|'+bid, i, arr.length)).join('');
+    });
+  };
+  drawOrders();
+  box.onclick = (e)=>{
+    const btn = e.target.closest('[data-mv]');
+    if(!btn || btn.disabled) return;
+    const parts = btn.dataset.mv.split('|');
+    const dir = parseInt(parts[parts.length-1],10);
+    let arr, item;
+    if(parts[0]==='dept'){ arr = tmpDeptOrder; item = parts[1]; }
+    else { arr = tmpSecOrder[parts[1]]; item = parts[2]; }
+    const i = arr.indexOf(item), j = i + dir;
+    if(i<0 || j<0 || j>=arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    drawOrders();
+  };
   const close = ()=>document.getElementById('namesOverlay').classList.remove('open');
   document.getElementById('namesClose').onclick = close;
   document.getElementById('namesCancel').onclick = close;
   document.getElementById('namesSave').onclick = async ()=>{
-    const next = { deptNames:{}, people:{}, labels:{} };
+    const next = { deptNames:{}, people:{}, labels:{}, deptOrder: tmpDeptOrder.slice(), sectionOrder: JSON.parse(JSON.stringify(tmpSecOrder)) };
     box.querySelectorAll('[data-n]').forEach(inp=>{
       const v = inp.value.trim(); if(!v) return;
       const [kind, id, key] = inp.dataset.n.split('|');
@@ -595,6 +637,56 @@ async function openNamesEditor(){
     }catch(e){ alert('No se han podido guardar los nombres: '+(e && e.message ? e.message : e)); }
   };
 }
+
+/* ---------------- ORDEN (departamentos y secciones) ---------------- */
+function defaultBlocks(dept){
+  const b = [];
+  const isProd = dept.id === 'produccion';
+  if(!isProd && dept.fields.length) b.push('fields');
+  if(dept.slotsAtTop) (dept.photoSlots||[]).forEach(x=>b.push('p:'+x.key));
+  (dept.textSections||[]).forEach(x=>b.push('ts:'+x.key));
+  if(isProd) (dept.photoSlots||[]).forEach(x=>b.push('p:'+x.key));
+  b.push('notes');
+  if(isProd){ b.push('jarabes','oee','oeeChart'); }
+  else{
+    if(!dept.slotsAtTop) (dept.photoSlots||[]).forEach(x=>b.push('p:'+x.key));
+    if(!dept.noGenericPhotos) b.push('photos');
+    b.push('link');
+  }
+  return b;
+}
+function orderedBlocks(dept){
+  const def = defaultBlocks(dept);
+  const saved = (config.sectionOrder && config.sectionOrder[dept.id]) || [];
+  const out = saved.filter((id,i)=>def.includes(id) && saved.indexOf(id)===i);
+  def.forEach(id=>{ if(!out.includes(id)) out.push(id); });
+  return out;
+}
+function orderedDepts(){
+  const out = [];
+  (config.deptOrder||[]).forEach(id=>{ const d = DEPARTMENTS.find(x=>x.id===id); if(d && !out.includes(d)) out.push(d); });
+  DEPARTMENTS.forEach(d=>{ if(!out.includes(d)) out.push(d); });
+  return out;
+}
+function blockLabel(dept, id){
+  if(id === 'fields') return dept.id==='logistica' ? 'Ocupación (casillas)' : 'Casillas numéricas';
+  if(id.startsWith('ts:')){ const x=(dept.textSections||[]).find(t=>'ts:'+t.key===id); return L(dept,'s:'+x.key,x.label); }
+  if(id.startsWith('p:')){ const x=(dept.photoSlots||[]).find(t=>'p:'+t.key===id); return 'Foto: '+L(dept,'p:'+x.key,x.label); }
+  if(id === 'notes') return L(dept,'notes',dept.notesLabel);
+  if(id === 'jarabes') return L(dept,'jarabes','Jarabes');
+  if(id === 'oee') return L(dept,'oeeTitle','OEE por línea');
+  if(id === 'oeeChart') return 'Evolución OEE (gráficas)';
+  if(id === 'photos') return L(dept,'photos',dept.photosLabel) || 'Fotos y vídeo';
+  if(id === 'link') return 'Enlace a vídeo / documento';
+  return id;
+}
+
+function computedValue(f, fields){
+  const vals = (f.computed||[]).map(k=>parseFloat(String((fields||{})[k]).replace(',','.'))).filter(v=>!isNaN(v));
+  if(!vals.length) return '';
+  return String(Math.round(vals.reduce((a,b)=>a+b,0)*100)/100);
+}
+function fieldValue(f, fields){ return f.computed ? computedValue(f, fields) : ((fields||{})[f.key] ?? ''); }
 
 let state = { date: todayISO(), active: 'resumen', deptData: {}, timers: {} };
 let tickHandle = null;
@@ -826,7 +918,7 @@ function renderNav(){
   resumenLi.className = 'resumen-btn';
   resumenLi.innerHTML = '';
   nav.appendChild(makeNavButton({id:'resumen', name:'Resumen del día', person:'Tiempos y acciones'}, true));
-  DEPARTMENTS.forEach(dept=>{
+  orderedDepts().forEach(dept=>{
     nav.appendChild(makeNavButton(dept, false));
   });
 }
@@ -895,7 +987,7 @@ function renderResumenTable(){
   const kpiStrip = document.getElementById('kpiStrip');
   if(!body) return;
   let totalObj=0, totalReal=0, rows='';
-  DEPARTMENTS.forEach(dept=>{
+  orderedDepts().forEach(dept=>{
     const d = state.deptData[dept.id];
     const real = liveElapsed(d)/60;
     const obj = d.objetivo;
@@ -945,49 +1037,61 @@ function wireResumenEvents(){
 }
 
 /* ---------------- INFORME VISUAL ---------------- */
+function informeH5(t, mt){ return `<h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:${mt||10}px 0 4px;">${esc(t)}</h5>`; }
+function informeBlockHtml(dept, d, id){
+  if(id === 'fields'){
+    return `<div class="informe-kv">${dept.fields.map(f=>`
+        <div><span>${esc(L(dept,'f:'+f.key,f.label))}</span>${esc(fieldValue(f, d.fields) || '—')}</div>`).join('')}</div>`;
+  }
+  if(id.startsWith('ts:')){
+    const sec = (dept.textSections||[]).find(x=>'ts:'+x.key === id);
+    return informeH5(L(dept,'s:'+sec.key,sec.label)) + `<div class="informe-notes">${esc((d.extra && d.extra[sec.key]) || '')}</div>`;
+  }
+  if(id.startsWith('p:')){
+    const slot = (dept.photoSlots||[]).find(x=>'p:'+x.key === id);
+    const lbl = L(dept,'p:'+slot.key,slot.label);
+    const pairedText = slot.pairedTextKey ? (d.extra && d.extra[slot.pairedTextKey]) || '' : '';
+    let photosMarkup;
+    if(slot.multi){
+      const arr = (d.namedPhotos && Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : [];
+      photosMarkup = arr.length
+        ? `<div class="informe-photos">${arr.map((p,i)=>`<img src="${safeImg(p)}" data-lightbox="1" alt="${esc(lbl)} ${i+1}">`).join('')}</div>`
+        : `<p class="empty-note">Sin foto.</p>`;
+    } else {
+      const photo = (d.namedPhotos && d.namedPhotos[slot.key] && !Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : null;
+      photosMarkup = photo
+        ? `<div class="informe-photos"><img src="${safeImg(photo)}" data-lightbox="1" alt="${esc(lbl)}"></div>`
+        : `<p class="empty-note">Sin foto.</p>`;
+    }
+    return informeH5(lbl) + photosMarkup + (slot.pairedTextKey ? `<div class="informe-notes">${esc(pairedText)}</div>` : '');
+  }
+  if(id === 'notes'){
+    const showHead = dept.id === 'produccion' || (dept.textSections||[]).length || dept.photoSlots;
+    return (showHead ? informeH5(L(dept,'notes',dept.notesLabel)) : '') + `<div class="informe-notes">${esc(d.notes||'')}</div>`;
+  }
+  if(id === 'jarabes') return informeH5(L(dept,'jarabes','Jarabes')) + `<div class="informe-notes">${esc(d.jarabesNotes||'')}</div>`;
+  if(id === 'oee') return informeH5(L(dept,'oeeTitle','OEE por línea'), 12) + `<div class="informe-kv">${dept.fields.map(f=>`
+        <div><span>${esc(L(dept,'f:'+f.key,f.label))}</span>${esc(fieldValue(f, d.fields) || '—')}</div>`).join('')}</div>`;
+  if(id === 'oeeChart') return informeH5('Evolución OEE', 12) + `<div id="oeeEvolution-informe"><p class="empty-note">Cargando evolución...</p></div>`;
+  if(id === 'photos'){
+    if(!(d.photos||[]).length) return '';
+    return (dept.photoSlots ? informeH5(photosTitleRaw(dept,'Fotos')) : '') + `<div class="informe-photos">${d.photos.map((p,i)=>`
+        <img src="${safeImg(p)}" data-lightbox="1" alt="${esc(dn(dept))} foto ${i+1}">`).join('')}</div>`;
+  }
+  if(id === 'link'){
+    if(!d.mediaLink) return '';
+    return safeUrl(d.mediaLink)
+      ? `<div class="informe-link">🔗 <a href="${esc(safeUrl(d.mediaLink))}" target="_blank" rel="noopener noreferrer">${esc(d.mediaLink)}</a></div>`
+      : `<div class="informe-link">🔗 ${esc(d.mediaLink)}</div>`;
+  }
+  return '';
+}
+function photosTitleRaw(dept, fallback){ return L(dept,'photos',dept.photosLabel) || fallback; }
 function informeTemplate(){
-  const deptCards = DEPARTMENTS.map(dept=>{
+  const deptCards = orderedDepts().map(dept=>{
     const d = state.deptData[dept.id];
     const real = liveElapsed(d);
     const over = real > d.objetivo*60;
-    const fieldsHtml = dept.fields.length ? `<div class="informe-kv">${dept.fields.map(f=>`
-        <div><span>${esc(L(dept,'f:'+f.key,f.label))}</span>${esc(d.fields[f.key] ?? '—')}</div>`).join('')}</div>` : '';
-    const textSectionsHtml = (dept.textSections||[]).map(sec=>`
-        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'s:'+sec.key,sec.label))}</h5>
-        <div class="informe-notes">${escapeHtml((d.extra && d.extra[sec.key]) || '')}</div>`).join('');
-    const namedPhotosHtml = dept.photoSlots ? dept.photoSlots.map(slot=>{
-      const pairedText = slot.pairedTextKey ? (d.extra && d.extra[slot.pairedTextKey]) || '' : '';
-      let photosMarkup;
-      if(slot.multi){
-        const arr = (d.namedPhotos && Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : [];
-        photosMarkup = arr.length
-          ? `<div class="informe-photos">${arr.map((p,i)=>`<img src="${safeImg(p)}" data-lightbox="1" alt="${esc(L(dept,'p:'+slot.key,slot.label))} ${i+1}">`).join('')}</div>`
-          : `<p class="empty-note">Sin foto.</p>`;
-      } else {
-        const photo = (d.namedPhotos && d.namedPhotos[slot.key] && !Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : null;
-        photosMarkup = photo
-          ? `<div class="informe-photos"><img src="${safeImg(photo)}" data-lightbox="1" alt="${esc(L(dept,'p:'+slot.key,slot.label))}"></div>`
-          : `<p class="empty-note">Sin foto.</p>`;
-      }
-      return `
-        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'p:'+slot.key,slot.label))}</h5>
-        ${photosMarkup}
-        ${slot.pairedTextKey ? `<div class="informe-notes">${escapeHtml(pairedText)}</div>` : ''}
-      `;
-    }).join('') : '';
-    const photosHtml = (!dept.noGenericPhotos && (d.photos||[]).length) ? `
-        ${dept.photoSlots ? `<h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${photosTitle(dept,'Fotos')}</h5>` : ''}
-        <div class="informe-photos">${d.photos.map((p,i)=>`
-        <img src="${safeImg(p)}" data-lightbox="1" alt="${esc(dn(dept))} foto ${i+1}">`).join('')}</div>` : '';
-    const linkHtml = d.mediaLink ? (safeUrl(d.mediaLink)
-      ? `<div class="informe-link">🔗 <a href="${esc(safeUrl(d.mediaLink))}" target="_blank" rel="noopener noreferrer">${esc(d.mediaLink)}</a></div>`
-      : `<div class="informe-link">🔗 ${esc(d.mediaLink)}</div>`) : '';
-    const jarabesInformeHtml = dept.id === 'produccion' ? `
-        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'jarabes','Jarabes'))}</h5>
-        <div class="informe-notes">${escapeHtml(d.jarabesNotes||'')}</div>` : '';
-    const oeeInformeHtml = dept.id === 'produccion' ? `
-        <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:12px 0 4px;">Evolución OEE</h5>
-        <div id="oeeEvolution-informe"><p class="empty-note">Cargando evolución...</p></div>` : '';
     return `
       <div class="informe-dept">
         <div class="informe-dept-head">
@@ -1000,24 +1104,7 @@ function informeTemplate(){
             <button class="btn ${d.running?'btn-stop':'btn-start'} btn-sm no-print" data-toggletimer="${dept.id}">${d.running?'Parar':'Iniciar'}</button>
           </div>
         </div>
-        ${dept.id === 'produccion' ? `
-          ${namedPhotosHtml}
-          <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:10px 0 4px;">${esc(L(dept,'notes',dept.notesLabel))}</h5>
-          <div class="informe-notes">${escapeHtml(d.notes||'')}</div>
-          ${jarabesInformeHtml}
-          <h5 style="font-family:'Barlow Condensed',sans-serif;font-size:14px;font-weight:700;margin:12px 0 4px;">${esc(L(dept,'oeeTitle','OEE por línea'))}</h5>
-          ${fieldsHtml}
-          ${oeeInformeHtml}
-        ` : `
-          ${fieldsHtml}
-          ${textSectionsHtml}
-          <div class="informe-notes">${escapeHtml(d.notes||'')}</div>
-          ${jarabesInformeHtml}
-          ${namedPhotosHtml}
-          ${photosHtml}
-          ${linkHtml}
-          ${oeeInformeHtml}
-        `}
+        ${orderedBlocks(dept).map(id=>informeBlockHtml(dept, d, id)).join('')}
       </div>`;
   }).join('');
 
@@ -1249,37 +1336,7 @@ function closeLightbox(){
 document.getElementById('lightboxClose').onclick = closeLightbox;
 document.getElementById('lightbox').onclick = (e)=>{ if(e.target.id==='lightbox') closeLightbox(); };
 
-function deptTemplate(dept){
-  const d = state.deptData[dept.id];
-  const overTarget = liveElapsed(d) > d.objetivo*60;
-  let fieldsHtml = '';
-  if(dept.fields.length){
-    fieldsHtml = `<div class="field-grid">` + dept.fields.map(f=>`
-      <div class="field">
-        <label>${esc(L(dept,'f:'+f.key,f.label))}</label>
-        <input type="${f.type}" data-fieldkey="${f.key}" ${f.type==='number'?'step="any" inputmode="decimal"':''} value="${esc(d.fields[f.key] ?? '')}">
-      </div>`).join('') + `</div>`;
-  }
-  const textSectionsHtml = (dept.textSections||[]).map(sec => `
-      <div class="field" style="margin-bottom:14px;">
-        <label style="display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);margin-bottom:4px;">${esc(L(dept,'s:'+sec.key,sec.label))}</label>
-        <textarea data-extrakey="${sec.key}" placeholder="Escribe aquí...">${esc((d.extra && d.extra[sec.key]) || '')}</textarea>
-      </div>`).join('');
-  const jarabesHtml = dept.id === 'produccion' ? `
-      <div class="media-block">
-        <h3>${esc(L(dept,'jarabes','Jarabes'))}</h3>
-        <textarea id="jarabesArea" placeholder="Comentarios de jarabes...">${esc(d.jarabesNotes||'')}</textarea>
-      </div>` : '';
-  const oeeHtml = dept.id === 'produccion' ? `
-      <div class="media-block">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <h3 style="margin:0;">Evolución OEE</h3>
-          <button class="btn btn-reset no-print" id="editWeekBtn" style="padding:6px 12px; font-size:12px;">Rellenar / corregir semana</button>
-        </div>
-        <div id="oeeEvolution-dept"><p class="empty-note">Cargando evolución...</p></div>
-      </div>` : '';
-
-  const photoSlotHtml = (slot) => {
+function photoSlotHtml(dept, d, slot){
     let photoWidget;
     if(slot.multi){
       const arr = (d.namedPhotos && Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : [];
@@ -1292,7 +1349,7 @@ function deptTemplate(dept){
           </div>`).join('')}
         ${arr.length < maxN ? `<label class="add-photo-btn" for="slotphoto-${slot.key}">+ Foto<input type="file" id="slotphoto-${slot.key}" data-multislotphotoinput="${slot.key}" accept="image/*" style="display:none;"></label>` : ''}
       </div>
-      ${arr.length < maxN ? `<p class="empty-note">O haz clic aquí y pega una imagen (Ctrl+V).</p>` : ''}`;
+      ${arr.length < maxN ? `<p class="empty-note">O pon el ratón encima de este recuadro y pega una imagen (Ctrl+V).</p>` : ''}`;
     } else {
       const photo = (d.namedPhotos && d.namedPhotos[slot.key] && !Array.isArray(d.namedPhotos[slot.key])) ? d.namedPhotos[slot.key] : null;
       photoWidget = photo
@@ -1301,7 +1358,7 @@ function deptTemplate(dept){
              <button data-removeslotphoto="${slot.key}" title="Quitar foto">✕</button>
            </div></div>`
         : `<div class="photo-strip" data-pastetarget="slot:${slot.key}" tabindex="0"><label class="add-photo-btn" for="slotphoto-${slot.key}">+ Foto<input type="file" id="slotphoto-${slot.key}" data-slotphotoinput="${slot.key}" accept="image/*" style="display:none;"></label></div>
-           <p class="empty-note">O haz clic aquí y pega una imagen (Ctrl+V).</p>`;
+           <p class="empty-note">O pon el ratón encima de este recuadro y pega una imagen (Ctrl+V).</p>`;
     }
     const pairedHtml = slot.pairedTextKey ? `
       <div class="field" style="margin-top:8px; max-width:420px;">
@@ -1314,49 +1371,68 @@ function deptTemplate(dept){
         ${photoWidget}
         ${pairedHtml}
       </div>`;
-  };
-  const namedSlotsHtml = dept.photoSlots ? dept.photoSlots.map(photoSlotHtml).join('') : '';
+  }
+
+function fieldsGridHtml(dept, d){
+  return `<div class="field-grid">` + dept.fields.map(f=>`
+      <div class="field">
+        <label>${esc(L(dept,'f:'+f.key,f.label))}</label>
+        ${f.computed
+          ? `<input type="text" readonly tabindex="-1" data-computedkey="${f.key}" style="font-weight:700;background:#EEF1F4;" value="${esc(fieldValue(f, d.fields))}">`
+          : `<input type="${f.type}" data-fieldkey="${f.key}" ${f.type==='number'?'step="any" inputmode="decimal"':''} value="${esc(d.fields[f.key] ?? '')}">`}
+      </div>`).join('') + `</div>`;
+}
+function genericGalleryHtml(dept, d){
   const maxPhotos = dept.maxPhotos || 2;
-  const genericGalleryHtml = dept.noGenericPhotos ? '' : `
-        <div style="${dept.photoSlots ? 'margin-top:18px; padding-top:14px; border-top:1px solid var(--line);' : ''}">
-          ${dept.photoSlots ? `<div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);margin-bottom:6px;">${photosTitle(dept,'Fotos')}</div>` : ''}
-          <div class="photo-strip" id="photoStrip" data-pastetarget="generic" tabindex="0">
-            ${(d.photos||[]).map((p,i)=>`
-              <div class="photo-thumb">
-                <img src="${safeImg(p)}" alt="Foto ${i+1}" style="cursor:zoom-in;">
-                <button data-removephoto="${i}" title="Quitar foto">✕</button>
-              </div>`).join('')}
-            ${(d.photos||[]).length < maxPhotos ? `
-              <label class="add-photo-btn" for="photoInput">+ Foto<input type="file" id="photoInput" accept="image/*" style="display:none;"></label>
-            ` : ''}
-          </div>
-        </div>`;
-  const topSlotsHtml = (dept.photoSlots && dept.slotsAtTop) ? `
-      <div class="panel fields" style="margin-bottom:18px;">
-        ${namedSlotsHtml}
-      </div>` : '';
-  const photosBlockHtml = `
-      <div class="media-block">
-        ${(!dept.slotsAtTop) ? `<h3>${dept.photoSlots ? 'Fotos' : photosTitle(dept,'Fotos y vídeo')}</h3>` : (!dept.noGenericPhotos ? `<h3>${photosTitle(dept,'Fotos y vídeo')}</h3>` : '')}
-        ${!dept.photoSlots ? `<p class="media-hint">Fotos: máx. ${maxPhotos}, se comprimen automáticamente. Haz clic en el recuadro de fotos y pega una imagen (Ctrl+V), o sube un archivo. Para vídeo o más fotos, usa Teams/OneDrive y pega aquí el enlace.</p>` : ''}
-        ${dept.slotsAtTop ? '' : namedSlotsHtml}
-        ${dept.slotsAtTop ? (dept.noGenericPhotos ? '' : `<div class="photo-strip" id="photoStrip" data-pastetarget="generic" tabindex="0">
-            ${(d.photos||[]).map((p,i)=>`
-              <div class="photo-thumb">
-                <img src="${safeImg(p)}" alt="Foto ${i+1}" style="cursor:zoom-in;">
-                <button data-removephoto="${i}" title="Quitar foto">✕</button>
-              </div>`).join('')}
-            ${(d.photos||[]).length < maxPhotos ? `
-              <label class="add-photo-btn" for="photoInput">+ Foto<input type="file" id="photoInput" accept="image/*" style="display:none;"></label>
-            ` : ''}
-          </div>
-          ${(d.photos||[]).length < maxPhotos ? `<p class="empty-note">O haz clic aquí y pega una imagen (Ctrl+V).</p>` : ''}`) : genericGalleryHtml}
-        <div class="field link-field" style="margin-top:14px;">
+  const n = (d.photos||[]).length;
+  return `
+    <h3>${photosTitle(dept,'Fotos y vídeo')}</h3>
+    ${!dept.photoSlots ? `<p class="media-hint">Fotos: máx. ${maxPhotos}, se comprimen automáticamente. Pon el ratón sobre el recuadro de fotos y pega una imagen (Ctrl+V), o sube un archivo. Para vídeo o más fotos, usa Teams/OneDrive y pega aquí el enlace.</p>` : ''}
+    <div class="photo-strip" id="photoStrip" data-pastetarget="generic" tabindex="0">
+      ${(d.photos||[]).map((p,i)=>`
+        <div class="photo-thumb">
+          <img src="${safeImg(p)}" alt="Foto ${i+1}" style="cursor:zoom-in;">
+          <button data-removephoto="${i}" title="Quitar foto">✕</button>
+        </div>`).join('')}
+      ${n < maxPhotos ? `<label class="add-photo-btn" for="photoInput">+ Foto<input type="file" id="photoInput" accept="image/*" style="display:none;"></label>` : ''}
+    </div>
+    ${n < maxPhotos ? `<p class="empty-note">O pon el ratón encima de este recuadro y pega una imagen (Ctrl+V).</p>` : ''}`;
+}
+function deptBlockHtml(dept, d, id){
+  if(id === 'fields') return fieldsGridHtml(dept, d);
+  if(id.startsWith('ts:')){
+    const sec = (dept.textSections||[]).find(x=>'ts:'+x.key === id);
+    return `<div class="field">
+        <label style="display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);margin-bottom:4px;">${esc(L(dept,'s:'+sec.key,sec.label))}</label>
+        <textarea data-extrakey="${sec.key}" placeholder="Escribe aquí...">${esc((d.extra && d.extra[sec.key]) || '')}</textarea>
+      </div>`;
+  }
+  if(id.startsWith('p:')){
+    const slot = (dept.photoSlots||[]).find(x=>'p:'+x.key === id);
+    return photoSlotHtml(dept, d, slot);
+  }
+  if(id === 'notes') return `<h3>${esc(L(dept,'notes',dept.notesLabel))}</h3>
+        <textarea id="notesArea" placeholder="Escribe aquí...">${esc(d.notes)}</textarea>`;
+  if(id === 'jarabes') return `<h3>${esc(L(dept,'jarabes','Jarabes'))}</h3>
+        <textarea id="jarabesArea" placeholder="Comentarios de jarabes...">${esc(d.jarabesNotes||'')}</textarea>`;
+  if(id === 'oee') return `<h3>${esc(L(dept,'oeeTitle','OEE por línea'))}</h3>${fieldsGridHtml(dept, d)}`;
+  if(id === 'oeeChart') return `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">Evolución OEE</h3>
+          <button class="btn btn-reset no-print" id="editWeekBtn" style="padding:6px 12px; font-size:12px;">Rellenar / corregir semana</button>
+        </div>
+        <div id="oeeEvolution-dept"><p class="empty-note">Cargando evolución...</p></div>`;
+  if(id === 'photos') return genericGalleryHtml(dept, d);
+  if(id === 'link') return `<div class="field link-field">
           <label>Enlace a vídeo / documento (Teams, OneDrive, SharePoint...)</label>
           <input type="text" id="mediaLinkInput" placeholder="https://..." value="${esc(d.mediaLink||'')}">
-        </div>
-      </div>`;
-
+        </div>`;
+  return '';
+}
+function deptTemplate(dept){
+  const d = state.deptData[dept.id];
+  const overTarget = liveElapsed(d) > d.objetivo*60;
+  const blocks = orderedBlocks(dept);
   return `
     <div class="topline">
       <div>
@@ -1385,27 +1461,8 @@ function deptTemplate(dept){
         <button class="btn btn-reset" id="resetBtn">Reiniciar</button>
       </div>
     </div>
-    ${dept.id === 'produccion' ? '' : topSlotsHtml}
     <div class="panel fields">
-      ${dept.id === 'produccion' ? `
-        ${namedSlotsHtml}
-        <h3>${esc(L(dept,'notes',dept.notesLabel))}</h3>
-        <textarea id="notesArea" placeholder="Escribe aquí...">${esc(d.notes)}</textarea>
-        ${jarabesHtml}
-        <div class="media-block">
-          <h3>${esc(L(dept,'oeeTitle','OEE por línea'))}</h3>
-          ${fieldsHtml}
-        </div>
-        ${oeeHtml}
-      ` : `
-        ${fieldsHtml}
-        ${textSectionsHtml}
-        <h3>${esc(L(dept,'notes',dept.notesLabel))}</h3>
-        <textarea id="notesArea" placeholder="Escribe aquí...">${esc(d.notes)}</textarea>
-        ${jarabesHtml}
-        ${photosBlockHtml}
-        ${oeeHtml}
-      `}
+      ${blocks.map(id=>`<div class="sec-block">${deptBlockHtml(dept, d, id)}</div>`).join('')}
     </div>
   `;
 }
@@ -1442,6 +1499,10 @@ function wireDeptEvents(dept){
   document.querySelectorAll('[data-fieldkey]').forEach(inp=>{
     inp.oninput = (e)=>{
       d.fields[e.target.dataset.fieldkey] = e.target.value;
+      dept.fields.filter(f=>f.computed).forEach(f=>{
+        const out = document.querySelector('[data-computedkey="'+f.key+'"]');
+        if(out) out.value = fieldValue(f, d.fields);
+      });
       scheduleSave(dept.id);
       if(dept.id === 'produccion'){
         cacheOee(state.date, d.fields.oee_l29, d.fields.oee_l28);
@@ -1473,25 +1534,43 @@ function wireDeptEvents(dept){
     }
   }
   function getImageFromClipboard(e){
-    const items = (e.clipboardData || window.clipboardData) ? (e.clipboardData || window.clipboardData).items : null;
-    if(!items) return null;
-    for(const item of items){
-      if(item.type && item.type.indexOf('image/') === 0){
-        return item.getAsFile();
+    const cd = e.clipboardData || window.clipboardData;
+    if(!cd) return null;
+    if(cd.files && cd.files.length){
+      for(const f of cd.files){ if(f.type && f.type.indexOf('image/') === 0) return f; }
+    }
+    if(cd.items){
+      for(const item of cd.items){
+        if(item.type && item.type.indexOf('image/') === 0){ const f = item.getAsFile(); if(f) return f; }
       }
     }
     return null;
   }
-  document.querySelectorAll('[data-pastetarget]').forEach(el=>{
-    el.onpaste = (e)=>{
-      const file = getImageFromClipboard(e);
-      if(file){
-        e.preventDefault();
-        const [type, key] = el.dataset.pastetarget.split(':');
-        addPhotoFile(file, type === 'generic' ? { type:'generic' } : { type, key });
-      }
-    };
+  // Pegado: pon el ratón sobre el recuadro de la foto y pulsa Ctrl+V (no hace falta hacer clic).
+  window.__pasteHover = null;
+  const pasteTargets = Array.from(document.querySelectorAll('[data-pastetarget]'));
+  pasteTargets.forEach(el=>{
+    el.onmouseenter = ()=>{ window.__pasteHover = el; };
+    el.onmouseleave = ()=>{ if(window.__pasteHover === el) window.__pasteHover = null; };
   });
+  document.onpaste = (e)=>{
+    if(state.active === 'resumen' || state.active === 'informe') return;
+    const t = e.target;
+    if(t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type !== 'file'))) return; // pegar texto normal
+    const el = (t && t.closest && t.closest('[data-pastetarget]')) || window.__pasteHover || (pasteTargets.length === 1 ? pasteTargets[0] : null);
+    const file = getImageFromClipboard(e);
+    if(!file){
+      alert('No hay ninguna imagen en el portapapeles.\n\nEn Excel: selecciona las celdas, Inicio → Copiar → "Copiar como imagen" y pega aquí.\nTambién vale un recorte de pantalla (Windows + Mays + S).');
+      return;
+    }
+    if(!el){
+      alert('Pon el ratón encima del recuadro de la foto donde la quieres y pulsa Ctrl+V.');
+      return;
+    }
+    e.preventDefault();
+    const [type, key] = el.dataset.pastetarget.split(':');
+    addPhotoFile(file, type === 'generic' ? { type:'generic' } : { type, key });
+  };
 
   const photoInput = document.getElementById('photoInput');
   if(photoInput){
@@ -1713,7 +1792,7 @@ function setupBackupUi(){
   foot.insertAdjacentHTML('afterend', `
     <div class="sidebar-foot" style="display:block;margin-top:6px;">
       <a href="/api/backup" download="acta-top20-copia.json" style="color:inherit;">⬇ Copia de seguridad</a><br>
-      <a href="#" id="namesLink" style="color:inherit;">✎ Editar nombres</a><br>
+      <a href="#" id="namesLink" style="color:inherit;">✎ Nombres y orden</a><br>
       <a href="#" id="restoreLink" style="color:inherit;">⬆ Restaurar copia</a>
       <input type="file" id="restoreInput" accept="application/json,.json" style="display:none;">
     </div>`);
