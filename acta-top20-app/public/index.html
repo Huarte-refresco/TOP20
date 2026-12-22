@@ -347,13 +347,22 @@
 
   /* lightbox */
   .lightbox{
-    position:fixed; inset:0; background:rgba(14,20,28,0.88);
-    display:none; align-items:center; justify-content:center; z-index:50; padding:30px;
+    position:fixed; inset:0; background:rgba(14,20,28,0.92);
+    display:none; z-index:50; overflow:auto; padding:0;
   }
-  .lightbox.open{display:flex;}
-  .lightbox img{max-width:100%; max-height:100%; border-radius:8px;}
+  .lightbox.open{display:block;}
+  .lightbox img{
+    display:block; margin:0 auto; background:#fff; cursor:zoom-in;
+    width:96vw; height:calc(100vh - 70px); object-fit:contain; margin-top:56px;
+  }
+  .lightbox.zoomed img{height:auto; object-fit:initial; cursor:zoom-out; margin-top:56px; margin-bottom:30px;}
+  .lightbox-tools{
+    position:fixed; top:12px; left:50%; transform:translateX(-50%); z-index:51;
+    display:flex; gap:8px; align-items:center; background:rgba(0,0,0,.55); padding:6px 10px; border-radius:10px; color:#fff; font-size:13px;
+  }
+  .lightbox-tools button{background:#fff; border:none; border-radius:6px; width:34px; height:30px; font-size:18px; font-weight:700; cursor:pointer;}
   .lightbox-close{
-    position:absolute; top:18px; right:24px; background:transparent; border:none;
+    position:fixed; z-index:52; top:14px; right:24px; background:transparent; border:none;
     color:#fff; font-size:26px; cursor:pointer;
   }
 
@@ -464,6 +473,7 @@
 
 <div class="lightbox no-print" id="lightbox">
   <button class="lightbox-close" id="lightboxClose">✕</button>
+  <div class="lightbox-tools"><button id="zoomOut" title="Alejar">−</button><span id="zoomLabel">Ajustada</span><button id="zoomIn" title="Acercar">+</button><button id="zoomFit" title="Ajustar" style="width:auto;padding:0 10px;font-size:12px;">Ajustar</button></div>
   <img id="lightboxImg" src="" alt="Foto ampliada">
 </div>
 
@@ -1325,16 +1335,37 @@ function buildOeeChartSvg(points){
   </svg>${noData?'<p class="empty-note">Todavía no hay datos guardados esta semana para esta línea.</p>':''}`;
 }
 
+let lbZoom = 1; // 1 = ajustada a la pantalla; 2, 3, 4... = ampliada
+function setLbZoom(z){
+  const lb = document.getElementById('lightbox'), img = document.getElementById('lightboxImg');
+  lbZoom = Math.max(1, Math.min(6, z));
+  lb.classList.toggle('zoomed', lbZoom > 1);
+  img.style.width = lbZoom > 1 ? (96*lbZoom)+'vw' : '';
+  img.style.maxWidth = lbZoom > 1 ? 'none' : '';
+  document.getElementById('zoomLabel').textContent = lbZoom > 1 ? Math.round(lbZoom*100)+' %' : 'Ajustada';
+  if(lbZoom === 1){ lb.scrollTop = 0; lb.scrollLeft = 0; }
+}
 function openLightbox(src){
   document.getElementById('lightboxImg').src = src;
   document.getElementById('lightbox').classList.add('open');
+  setLbZoom(1);
 }
 function closeLightbox(){
   document.getElementById('lightbox').classList.remove('open');
   document.getElementById('lightboxImg').src = '';
+  setLbZoom(1);
 }
 document.getElementById('lightboxClose').onclick = closeLightbox;
+document.getElementById('zoomIn').onclick = ()=> setLbZoom(lbZoom + 1);
+document.getElementById('zoomOut').onclick = ()=> setLbZoom(lbZoom - 1);
+document.getElementById('zoomFit').onclick = ()=> setLbZoom(1);
+document.getElementById('lightboxImg').onclick = ()=> setLbZoom(lbZoom === 1 ? 2.5 : 1);
 document.getElementById('lightbox').onclick = (e)=>{ if(e.target.id==='lightbox') closeLightbox(); };
+document.getElementById('lightbox').addEventListener('wheel', (e)=>{
+  if(!e.ctrlKey) return;            // Ctrl + rueda = zoom; la rueda sola desplaza la imagen
+  e.preventDefault();
+  setLbZoom(lbZoom + (e.deltaY < 0 ? 0.5 : -0.5));
+}, { passive:false });
 
 function photoSlotHtml(dept, d, slot){
     let photoWidget;
@@ -1515,7 +1546,7 @@ function wireDeptEvents(dept){
   async function addPhotoFile(file, target){
     if(!file) return;
     try{
-      const dataUrl = await compressImage(file, 900, 0.6);
+      const dataUrl = await compressImage(file, 1600, 0.72);
       if(target.type === 'generic'){
         d.photos = d.photos || [];
         d.photos.push({ dataUrl });
