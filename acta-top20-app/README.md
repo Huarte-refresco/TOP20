@@ -1,9 +1,14 @@
 # ACTA TOP 20 · Marcilla
 
-Servidor Express + frontend de una sola página. Datos en `data.json` (clave-valor).
+Servidor Express + frontend de una sola página.
 
-- Contraseña compartida: variable `PLANT_PASSWORD` en Render (por defecto `marcilla2026`).
-- Arranque: `npm install` y `npm start`.
-- Copia de seguridad: en la barra lateral, "Copia de seguridad" / "Restaurar copia".
-  En el plan gratuito de Render el disco se borra al redesplegar: descarga una copia ANTES de cada "Deploy".
-- Para que los datos persistan siempre: plan de pago con Persistent Disk y `DB_PATH=/data/data.json`.
+## Datos (importante)
+- **Con `DATABASE_URL`** (Postgres, p. ej. Neon gratuito): los datos se conservan siempre, aunque Render duerma, reinicie o despliegue.
+- **Sin `DATABASE_URL`**: se usa `data.json`, que en el plan gratuito de Render se borra al reiniciar.
+
+## Variables de entorno (Render → Environment)
+- `DATABASE_URL`: cadena de conexión de Postgres.
+- `PLANT_PASSWORD`: contraseña compartida (por defecto `marcilla2026`).
+
+## Copia de seguridad
+En la barra lateral: "Copia de seguridad" y "Restaurar copia".

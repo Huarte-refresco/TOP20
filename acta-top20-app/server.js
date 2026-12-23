@@ -8,35 +8,22 @@ const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data.json');
 const PLANT_PASSWORD = process.env.PLANT_PASSWORD || 'marcilla2026';
 const KEY_RE = /^[A-Za-z0-9:_.-]{1,100}$/;
 
-/* ---------- Almacén JSON: en memoria + escritura atómica con retardo ---------- */
-function loadDB() {
-  const db = Object.create(null);
-  if (!fs.existsSync(DB_PATH)) return db;
-  try {
-    Object.assign(db, JSON.parse(fs.readFileSync(DB_PATH, 'utf8')));
-  } catch (e) {
-    // Fichero corrupto: se aparta (NO se sobrescribe con un tablero vacío) y se arranca limpio.
-    const bad = DB_PATH + '.corrupt-' + Date.now();
-    try { fs.renameSync(DB_PATH, bad); } catch (_) {}
-    console.error('data.json ilegible, guardado como', bad, e.message);
-  }
-  return db;
+/* ---------- Almacén de datos ---------- */
+const { createFileStore, createPgStore } = require('./store');
+let store;
+if (process.env.DATABASE_URL) {
+  const { Pool } = require('pg');
+  const cs = process.env.DATABASE_URL;
+  const local = /@(localhost|127\.0\.0\.1)/.test(cs);
+  store = createPgStore(new Pool({ connectionString: cs, ssl: local ? false : { rejectUnauthorized: false }, max: 5 }));
+} else {
+  store = createFileStore(DB_PATH);
+  console.warn('AVISO: sin DATABASE_URL se usa un fichero local; en Render gratuito se borra al reiniciar.');
 }
-const db = loadDB();
-let writeTimer = null;
-function writeNow() {
-  clearTimeout(writeTimer); writeTimer = null;
-  const tmp = DB_PATH + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, DB_PATH);                 // reemplazo atómico: nunca queda a medias
-}
-function saveDB() {
-  if (writeTimer) return;
-  writeTimer = setTimeout(() => { try { writeNow(); } catch (e) { console.error('Error guardando', e); } }, 400);
-}
-function flushAndExit() { try { if (writeTimer) writeNow(); } catch (e) {} process.exit(0); }
+function flushAndExit() { try { store.flush(); } catch (e) {} process.exit(0); }
 process.on('SIGTERM', flushAndExit);
 process.on('SIGINT', flushAndExit);
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -71,59 +58,46 @@ app.use(checkAuth);
 const json = express.json({ limit: '10mb' });
 
 /* ---------- API clave-valor ---------- */
-app.get('/api/kv/:key', (req, res) => {
+app.get('/api/kv/:key', wrap(async (req, res) => {
   if (!KEY_RE.test(req.params.key)) return res.status(400).json({ error: 'bad_key' });
-  const value = db[req.params.key];
+  const value = await store.get(req.params.key);
   if (value === undefined) return res.status(404).json({ error: 'not_found' });
   res.json({ key: req.params.key, value });
-});
-app.put('/api/kv/:key', json, (req, res) => {
+}));
+app.put('/api/kv/:key', json, wrap(async (req, res) => {
   if (!KEY_RE.test(req.params.key)) return res.status(400).json({ error: 'bad_key' });
   const { value } = req.body || {};
   if (typeof value !== 'string') return res.status(400).json({ error: 'value_must_be_string' });
-  db[req.params.key] = value;
-  saveDB();
+  await store.set(req.params.key, value);
   res.json({ ok: true });
-});
-app.delete('/api/kv/:key', (req, res) => {
+}));
+app.delete('/api/kv/:key', wrap(async (req, res) => {
   if (!KEY_RE.test(req.params.key)) return res.status(400).json({ error: 'bad_key' });
-  delete db[req.params.key];
-  saveDB();
+  await store.del(req.params.key);
   res.json({ ok: true });
-});
+}));
 
 /* ---------- OEE ligero: solo los % (sin descargar las fotos de cada día) ---------- */
-app.get('/api/oee', (req, res) => {
+app.get('/api/oee', wrap(async (req, res) => {
   const { from, to } = req.query;
   const D = /^\d{4}-\d{2}-\d{2}$/;
   if (!D.test(from || '') || !D.test(to || '')) return res.status(400).json({ error: 'bad_range' });
-  const out = {};
-  for (const k of Object.keys(db)) {
-    const m = /^acta:(\d{4}-\d{2}-\d{2}):produccion$/.exec(k);
-    if (!m || m[1] < from || m[1] > to) continue;
-    try {
-      const f = (JSON.parse(db[k]).fields) || {};
-      out[m[1]] = { oee_l29: f.oee_l29 ?? '', oee_l28: f.oee_l28 ?? '' };
-    } catch (e) { /* entrada ilegible: se ignora */ }
-  }
-  res.json(out);
-});
+  res.json(await store.oee(from, to));
+}));
 
 /* ---------- Copia de seguridad / restauración ---------- */
-app.get('/api/backup', (req, res) => {
+app.get('/api/backup', wrap(async (req, res) => {
   res.set('Content-Disposition', 'attachment; filename="acta-top20-copia.json"');
-  res.type('application/json').send(JSON.stringify(db));
-});
-app.post('/api/restore', express.json({ limit: '300mb' }), (req, res) => {
+  res.type('application/json').send(JSON.stringify(await store.all()));
+}));
+app.post('/api/restore', express.json({ limit: '300mb' }), wrap(async (req, res) => {
   const data = req.body && req.body.data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return res.status(400).json({ error: 'bad_backup' });
   const entries = Object.entries(data);
   if (!entries.every(([k, v]) => KEY_RE.test(k) && typeof v === 'string')) return res.status(400).json({ error: 'bad_backup' });
-  for (const k of Object.keys(db)) delete db[k];
-  for (const [k, v] of entries) db[k] = v;
-  try { writeNow(); } catch (e) { return res.status(500).json({ error: 'write_failed' }); }
+  await store.replaceAll(entries);
   res.json({ ok: true, keys: entries.length });
-});
+}));
 
 /* ---------- Frontend estático ---------- */
 app.use(express.static(path.join(__dirname, 'public')));
@@ -136,4 +110,6 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: err.type === 'entity.too.large' ? 'too_large' : 'server_error' });
 });
 
-app.listen(PORT, () => console.log(`Acta TOP 20 escuchando en el puerto ${PORT}`));
+store.init().then(() => {
+  app.listen(PORT, () => console.log(`Acta TOP 20 escuchando en el puerto ${PORT} (almacén: ${store.kind})`));
+}).catch(e => { console.error('No se pudo iniciar el almacén de datos:', e.message); process.exit(1); });
