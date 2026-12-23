@@ -234,6 +234,21 @@
   .btn-stop{background:var(--red); color:#fff;}
   .btn-reset{background:transparent; color:var(--ink-soft); border:1px solid var(--line);}
   .over-target{color:var(--red) !important;}
+  /* Aviso de tiempo: ámbar al acercarse (>=80 %), rojo parpadeante al pasarse (más rápido tras 1 min de exceso) */
+  .timer-display.near-target{color:#FFC233 !important; background:#3D2B00; box-shadow:inset 0 0 0 2px #F2A900, 0 0 16px 0 rgba(242,169,0,.45);}
+  .timer-display.over-target{animation:blinkbg 1s steps(1,end) infinite; box-shadow:none;}
+  .timer-display.over-target.fast{animation-duration:.5s;}
+  @keyframes blinkbg{0%{background:#C62A20; color:#fff;} 50%{background:#0E141C; color:#FF4B3E;}}
+  .num.near-target{color:#B36B00 !important; font-weight:700;}
+  .num.over-target{color:var(--red) !important; font-weight:700; animation:blinktext 1s steps(1,end) infinite;}
+  .num.over-target.fast{animation-duration:.5s;}
+  @keyframes blinktext{0%{opacity:1;} 50%{opacity:.2;}}
+  .row-near td{background:#FFF6DD;}
+  .bar-fill.near{background:#E08A00;}
+  .informe-time.near{color:#B36B00;}
+  .informe-time.over{animation:blinktext 1s steps(1,end) infinite;}
+  .informe-time.over.fast{animation-duration:.5s;}
+  @media print{ .timer-display, .num, .informe-time{animation:none !important;} }
 
   .sec-block + .sec-block{margin-top:16px; padding-top:16px; border-top:1px solid var(--line);}
   .ord-row{display:flex; align-items:center; gap:6px; padding:3px 0; font-size:13px;}
@@ -542,7 +557,7 @@ const OEE_LINES = [
 ];
 
 /* ---------------- NOMBRES EDITABLES (config global, no depende del día) ---------------- */
-let config = { deptNames:{}, people:{}, labels:{}, deptOrder:[], sectionOrder:{} };
+let config = { deptNames:{}, people:{}, labels:{}, deptOrder:[], sectionOrder:{}, objectives:{} };
 let configLoaded = false;
 function dn(dept){ return (config.deptNames && config.deptNames[dept.id]) || dept.name; }
 function deptNameById(id){ const d = DEPARTMENTS.find(x=>x.id===id); return d ? dn(d) : id; }
@@ -557,7 +572,7 @@ async function loadConfig(){
   try{
     const res = await storageGet('acta:config');
     const c = res ? JSON.parse(res.value) : {};
-    config = { deptNames:c.deptNames||{}, people:c.people||{}, labels:c.labels||{}, deptOrder:c.deptOrder||[], sectionOrder:c.sectionOrder||{} };
+    config = { deptNames:c.deptNames||{}, people:c.people||{}, labels:c.labels||{}, deptOrder:c.deptOrder||[], sectionOrder:c.sectionOrder||{}, objectives:c.objectives||{} };
     configLoaded = true;
   }catch(e){ console.warn('config no cargada', e); }
   return configLoaded;
@@ -584,6 +599,8 @@ function namesEditorTemplate(){
       <div style="border-top:1px solid var(--line); padding:12px 0;">
         <div class="field" style="margin-bottom:6px;"><label>Departamento (${esc(dept.name)})</label>
           <input type="text" data-n="dept|${dept.id}" value="${esc(config.deptNames[dept.id]||'')}" placeholder="${esc(dept.name)}"></div>
+        <div class="field" style="margin-bottom:6px;"><label>Tiempo objetivo (minutos)</label>
+          <input type="number" min="0" step="0.5" data-n="obj|${dept.id}" value="${esc(config.objectives[dept.id] ?? '')}" placeholder="3"></div>
         <div class="field" style="margin-bottom:6px;"><label>Responsable (opcional)</label>
           <input type="text" data-n="person|${dept.id}" value="${esc(config.people[dept.id]||'')}" placeholder="Nombre de la persona"></div>
         <div style="margin:8px 0 10px;"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);margin-bottom:2px;">Orden de las secciones</div><div data-secorder="${dept.id}"></div></div>
@@ -633,17 +650,25 @@ async function openNamesEditor(){
   document.getElementById('namesClose').onclick = close;
   document.getElementById('namesCancel').onclick = close;
   document.getElementById('namesSave').onclick = async ()=>{
-    const next = { deptNames:{}, people:{}, labels:{}, deptOrder: tmpDeptOrder.slice(), sectionOrder: JSON.parse(JSON.stringify(tmpSecOrder)) };
+    const next = { deptNames:{}, people:{}, labels:{}, deptOrder: tmpDeptOrder.slice(), sectionOrder: JSON.parse(JSON.stringify(tmpSecOrder)), objectives:{} };
     box.querySelectorAll('[data-n]').forEach(inp=>{
       const v = inp.value.trim(); if(!v) return;
       const [kind, id, key] = inp.dataset.n.split('|');
-      if(kind==='dept') next.deptNames[id] = v;
+      if(kind==='obj'){ const n = parseFloat(v); if(n > 0) next.objectives[id] = n; }
+      else if(kind==='dept') next.deptNames[id] = v;
       else if(kind==='person') next.people[id] = v;
       else next.labels[id+'|'+key] = v;
     });
     try{
       await storageSet('acta:config', JSON.stringify(next));
-      config = next; close(); render();
+      const prev = config; config = next;
+      // Si cambia el objetivo de un departamento que aún no ha hablado hoy, se aplica también al día abierto.
+      DEPARTMENTS.forEach(dep=>{
+        const dd = state.deptData[dep.id];
+        const nv = next.objectives[dep.id];
+        if(dd && nv && nv !== (prev.objectives||{})[dep.id] && !dd.running && !(dd.elapsedSec > 0)){ dd.objetivo = nv; scheduleSave(dep.id); }
+      });
+      close(); render();
     }catch(e){ alert('No se han podido guardar los nombres: '+(e && e.message ? e.message : e)); }
   };
 }
@@ -741,9 +766,10 @@ async function storageDelete(key){
   if(!res.ok && res.status !== 404) throw new Error('DELETE ' + res.status);
   return true;
 }
-function blankDeptData(){
+function blankDeptData(deptId){
+  const defObj = (config.objectives && parseFloat(config.objectives[deptId])) || 3;
   return {
-    objetivo: 3,
+    objetivo: defObj,
     elapsedSec: 0,
     running: false,
     startedAt: null,
@@ -760,9 +786,9 @@ function blankDeptData(){
 async function loadDeptDay(date, deptId){
   // IMPORTANTE: si falla la lectura NO devolvemos un día en blanco (se machacarían los datos al guardar).
   const res = await storageGet(keyFor(date, deptId));
-  if(!res) return blankDeptData();
+  if(!res) return blankDeptData(deptId);
   const parsed = JSON.parse(res.value);
-  const d = Object.assign(blankDeptData(), parsed);
+  const d = Object.assign(blankDeptData(deptId), parsed);
   d.fields = d.fields || {}; d.extra = d.extra || {}; d.photos = d.photos || []; d.namedPhotos = d.namedPhotos || {};
   return d;
 }
@@ -848,6 +874,29 @@ function liveElapsed(d){
   }
   return sec;
 }
+/* Estado del tiempo: '' normal · 'near' (>=80 % del objetivo) · 'over' (pasado) · 'over fast' (pasado más de 1 min) */
+function timeState(d){
+  const obj = (d.objetivo || 0) * 60;
+  if(obj <= 0) return '';
+  const real = liveElapsed(d);
+  if(real > obj) return (real - obj >= 60) ? 'over fast' : 'over';
+  if(real >= obj * 0.8) return 'near';
+  return '';
+}
+function applyTimeState(el, d, prefix){
+  const st = timeState(d);
+  el.classList.toggle(prefix+'near', st === 'near');
+  el.classList.toggle(prefix+'over', st.indexOf('over') === 0);
+  el.classList.toggle('fast', st === 'over fast');
+}
+function timeClasses(d, cell){
+  const st = timeState(d);
+  return (st==='near' ? 'near-target' : '') + (st.indexOf('over')===0 ? ' over-target' : '') + (st==='over fast' ? ' fast' : '');
+}
+function informeTimeClasses(d){
+  const st = timeState(d);
+  return (st==='near' ? 'near' : '') + (st.indexOf('over')===0 ? ' over' : '') + (st==='over fast' ? ' fast' : '');
+}
 function fmt(sec){
   sec = Math.max(0, Math.round(sec));
   const m = Math.floor(sec/60).toString().padStart(2,'0');
@@ -904,7 +953,10 @@ function updateTimerDisplaysOnly(){
       const d = state.deptData[el.dataset.timerfor];
       if(!d) return;
       el.textContent = fmt(liveElapsed(d));
-      el.classList.toggle('over', liveElapsed(d) > d.objetivo*60);
+      const st = timeState(d);
+      el.classList.toggle('near', st === 'near');
+      el.classList.toggle('over', st.indexOf('over') === 0);
+      el.classList.toggle('fast', st === 'over fast');
     });
     renderKpiStripOnly();
     return;
@@ -914,8 +966,9 @@ function updateTimerDisplaysOnly(){
     const d = state.deptData[state.active];
     if(d){
       el.textContent = fmt(liveElapsed(d));
-      const overTarget = liveElapsed(d) > d.objetivo*60;
-      el.classList.toggle('over-target', overTarget);
+      el.classList.toggle('near-target', timeState(d) === 'near');
+      el.classList.toggle('over-target', timeState(d).indexOf('over') === 0);
+      el.classList.toggle('fast', timeState(d) === 'over fast');
     }
   }
 }
@@ -1003,12 +1056,13 @@ function renderResumenTable(){
     const obj = d.objetivo;
     totalObj += obj; totalReal += real;
     const pct = obj>0 ? Math.min(100, (real/obj)*100) : 0;
-    const over = real > obj;
-    rows += `<tr>
+    const st = timeState(d);
+    const over = st.indexOf('over') === 0;
+    rows += `<tr class="${st==='near'?'row-near':''}">
       <td>${esc(dn(dept))}</td>
       <td class="num">${obj.toFixed(1)} min</td>
-      <td class="num ${over?'over-target':''}">${fmt(liveElapsed(d))}</td>
-      <td class="bar-cell"><div class="bar-track"><div class="bar-fill ${over?'over':''}" style="width:${pct}%"></div></div></td>
+      <td class="num ${timeClasses(d, true)}">${fmt(liveElapsed(d))}</td>
+      <td class="bar-cell"><div class="bar-track"><div class="bar-fill ${over?'over':(st==='near'?'near':'')}" style="width:${pct}%"></div></div></td>
       <td class="no-print"><button class="btn ${d.running?'btn-stop':'btn-start'} btn-sm" data-toggletimer="${dept.id}">${d.running?'Parar':'Iniciar'}</button></td>
     </tr>`;
   });
@@ -1109,7 +1163,7 @@ function informeTemplate(){
             <h4>${esc(dn(dept))}</h4>${personLine(dept,'font-size:12px;color:var(--ink-soft);')}
           </div>
           <div class="informe-time-wrap">
-            <div class="informe-time ${over?'over':''}" data-timerfor="${dept.id}">${fmt(real)}</div>
+            <div class="informe-time ${informeTimeClasses(d)}" data-timerfor="${dept.id}">${fmt(real)}</div>
             <div class="informe-time-sub">obj. ${d.objetivo} min · ${d.puntual?'puntual':'no puntual'}</div>
             <button class="btn ${d.running?'btn-stop':'btn-start'} btn-sm no-print" data-toggletimer="${dept.id}">${d.running?'Parar':'Iniciar'}</button>
           </div>
@@ -1474,7 +1528,7 @@ function deptTemplate(dept){
     </div>
 
     <div class="panel timer-block">
-      <div class="timer-display ${d.running?'running':''} ${overTarget?'over-target':''}">${fmt(liveElapsed(d))}</div>
+      <div class="timer-display ${d.running?'running':''} ${timeClasses(d)}">${fmt(liveElapsed(d))}</div>
       <div class="timer-meta">
         <div class="timer-row">
           Objetivo:
@@ -1510,6 +1564,16 @@ function wireDeptEvents(dept){
   document.getElementById('objetivoInput').oninput = (e)=>{
     d.objetivo = parseFloat(e.target.value||0);
     scheduleSave(dept.id);
+    updateTimerDisplaysOnly();
+  };
+  // Al terminar de editar, el objetivo queda como valor habitual de este departamento para los días nuevos.
+  document.getElementById('objetivoInput').onchange = async (e)=>{
+    const v = parseFloat(e.target.value);
+    if(!(v > 0)) return;
+    if(!configLoaded && !(await loadConfig())) return;
+    config.objectives = config.objectives || {};
+    config.objectives[dept.id] = v;
+    try{ await storageSet('acta:config', JSON.stringify(config)); }catch(err){ console.warn('objetivo no guardado como habitual', err); }
   };
   document.getElementById('puntualCheck').onchange = (e)=>{
     d.puntual = e.target.checked;
